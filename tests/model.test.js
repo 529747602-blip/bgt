@@ -1,0 +1,80 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {
+  computeDashboard,
+  filterProcesses,
+  isMasterEntryReferenced,
+  isValidVersion,
+  nextVersion,
+  validateMasterEntry,
+} from '../src/model.js';
+
+const catalogs = {
+  departments: [{ id: 'dep-sales', name: '销售部' }, { id: 'dep-fin', name: '财务部' }],
+  positions: [
+    { id: 'pos-sales', name: '销售专员', department: '销售部' },
+    { id: 'pos-fin', name: '出纳', department: '财务部' },
+  ],
+  owners: [{ id: 'own-li', name: '李倩', department: '销售部' }],
+};
+
+const processes = [
+  { id: 'p1', name: '线索跟进流程', department: '销售部', positionId: 'pos-sales', ownerId: 'own-li', currentVersion: 'v2.0', status: '已生效', nodeCount: 6, suggestionCount: 2, updatedAt: '2026-12-15 16:30' },
+  { id: 'p2', name: '费用报销流程', department: '财务部', positionId: 'pos-fin', ownerId: 'own-li', currentVersion: 'v1.3', status: '审批中', nodeCount: 6, suggestionCount: 0, updatedAt: '2026-12-16 11:05' },
+  { id: 'p3', name: '合同归档流程', department: '销售部', positionId: 'pos-sales', ownerId: 'own-li', currentVersion: 'v0.1', status: '草稿', nodeCount: 1, suggestionCount: 0, updatedAt: '2026-12-17 09:10' },
+];
+
+test('筛选条件可组合且按最近更新排序', () => {
+  const rows = filterProcesses(processes, { department: '销售部', status: '已生效' }, catalogs);
+  assert.equal(rows.length, 1);
+  assert.equal(rows[0].id, 'p1');
+  assert.equal(rows[0].positionName, '销售专员');
+  assert.equal(rows[0].ownerName, '李倩');
+});
+
+test('关键词匹配流程名称/岗位/负责人，无结果显示空', () => {
+  assert.equal(filterProcesses(processes, { keyword: '报销' }, catalogs).length, 1);
+  assert.equal(filterProcesses(processes, { keyword: '销售专员' }, catalogs).length, 2);
+  assert.equal(filterProcesses(processes, { keyword: '李倩', status: '草稿' }, catalogs).length, 1);
+  assert.equal(filterProcesses(processes, { keyword: '不存在' }, catalogs).length, 0);
+});
+
+test('版本相关筛选口径', () => {
+  assert.deepEqual(filterProcesses(processes, { versionFilter: 'hasSuggestion' }, catalogs).map((p) => p.id), ['p1']);
+  assert.deepEqual(filterProcesses(processes, { versionFilter: 'pendingRelease' }, catalogs).map((p) => p.id), ['p2']);
+});
+
+test('看板指标与台账同源', () => {
+  const metrics = computeDashboard(processes, catalogs);
+  assert.equal(metrics.managed, 3);
+  assert.equal(metrics.pending, 1);
+  assert.equal(metrics.effective, 1);
+  assert.equal(metrics.completionRate, 67);
+  const sales = metrics.departmentRows.find((row) => row.name === '销售部');
+  assert.equal(sales.positionCount, 1);
+  assert.equal(sales.surveyed, 1);
+  assert.equal(sales.effective, 1);
+  const finance = metrics.departmentRows.find((row) => row.name === '财务部');
+  assert.equal(finance.surveyed, 1);
+});
+
+test('基础数据校验：长度、重复、部门归属', () => {
+  assert.equal(validateMasterEntry('departments', { name: '销售部' }, catalogs), '部门已存在');
+  assert.equal(validateMasterEntry('positions', { name: '销售主管', department: '销售部' }, catalogs), null);
+  assert.equal(validateMasterEntry('positions', { name: '销售主管', department: '不存在' }, catalogs), '所属部门不存在');
+  assert.equal(validateMasterEntry('owners', { name: '李倩', department: '销售部' }, catalogs), '该部门下名称已存在');
+  assert.equal(validateMasterEntry('owners', { name: '王', department: '销售部' }, catalogs), '名称长度须为 2-30 字');
+});
+
+test('被引用的基础数据不可删除', () => {
+  assert.equal(isMasterEntryReferenced('positions', 'pos-sales', processes), true);
+  assert.equal(isMasterEntryReferenced('owners', 'own-none', processes), false);
+  assert.equal(isMasterEntryReferenced('departments', '销售部', processes), true);
+});
+
+test('版本号格式与递增', () => {
+  assert.equal(isValidVersion('v2.0'), true);
+  assert.equal(isValidVersion('2.0'), false);
+  assert.equal(nextVersion('v2.0'), 'v3.0');
+  assert.equal(nextVersion('v0.1', '草稿'), 'v0.2');
+});

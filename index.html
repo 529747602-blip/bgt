@@ -1,0 +1,43 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>百工图 · 流程台账</title>
+  <link rel="stylesheet" href="./src/styles.css">
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand">百工图 <span>BAIGONGTU</span></div>
+    <nav class="nav">
+      <a href="#/dashboard" data-nav="dashboard">总览看板</a>
+      <a href="#/processes" data-nav="processes">流程管理</a>
+    </nav>
+    <div class="topbar-right">
+      <label class="role-label" for="roleSelect">当前角色视角</label>
+      <select id="roleSelect" class="input compact" aria-label="当前角色视角">
+        <option value="it">IT 调研员</option>
+        <option value="owner">流程负责人</option>
+        <option value="approver">审批人</option>
+        <option value="po">PO</option>
+        <option value="viewer">管理查看者</option>
+        <option value="admin">管理员</option>
+      </select>
+      <span class="perm-tag" id="rolePermTag"></span>
+    </div>
+  </header>
+
+  <main id="app"></main>
+
+  <aside class="drawer" id="detailDrawer" hidden aria-label="流程详情">
+    <div class="drawer-head">
+      <h2 id="detailTitle">流程详情</h2>
+      <button class="btn icon" id="closeDrawer" aria-label="关闭详情">×</button>
+    </div>
+    <div id="detailBody"></div>
+  </aside>
+
+  <div class="toast" id="toast" role="status" aria-live="polite" hidden></div>
+  <script type="module" src="./src/app.js"></script>
+</body>
+</html>
