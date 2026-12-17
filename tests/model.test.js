@@ -1,12 +1,16 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
+  canSubmitSurvey,
   computeDashboard,
+  emptySurvey,
   filterProcesses,
   isMasterEntryReferenced,
   isValidVersion,
   nextVersion,
+  surveyToProcess,
   validateMasterEntry,
+  validateSurvey,
 } from '../src/model.js';
 
 const catalogs = {
@@ -77,4 +81,42 @@ test('版本号格式与递增', () => {
   assert.equal(isValidVersion('2.0'), false);
   assert.equal(nextVersion('v2.0'), 'v3.0');
   assert.equal(nextVersion('v0.1', '草稿'), 'v0.2');
+});
+
+const p0Catalogs = {
+  departments: [{ name: '市场部' }],
+  positions: [{ id: 'pos-mkt-ops', department: '市场部', name: '市场运营专员' }],
+  owners: [{ id: 'owner-li', department: '市场部', name: '李敏' }],
+};
+
+test('FR-P0-02 save draft validation allows partial draft but submit requires required fields and valid node', () => {
+  const draft = emptySurvey({ department: '市场部', positionId: 'pos-mkt-ops', name: '线索跟进流程', ownerId: 'owner-li', surveyor: 'Mika', surveyDate: '2026-03-20', goal: '规范线索跟进动作与回传时效', painPoints: '', nodes: [{ name: '', role: '', input: '', output: '', sla: '', system: '' }] });
+  const draftCheck = validateSurvey(draft, p0Catalogs, []);
+  assert.equal(draftCheck.validNodeCount, 0);
+  const submit = canSubmitSurvey(draft, p0Catalogs, []);
+  assert.equal(submit.ok, false);
+  assert.ok(submit.missing.includes('至少 1 个有效节点（节点名称/负责角色/输出物/SLA/耗时）'));
+});
+
+test('FR-P0-02 submit passes when required fields and one valid node exist', () => {
+  const form = emptySurvey({ department: '市场部', positionId: 'pos-mkt-ops', name: '线索跟进流程', ownerId: 'owner-li', surveyor: 'Mika', surveyDate: '2026-03-20', goal: '规范线索跟进动作与回传时效', nodes: [{ name: '接收线索', role: '市场运营专员', input: '表单', output: '线索记录', sla: '4h', system: 'CRM' }] });
+  const submit = canSubmitSurvey(form, p0Catalogs, []);
+  assert.equal(submit.ok, true);
+  assert.deepEqual(submit.missing, []);
+});
+
+test('FR-P0-02 duplicate process name in same department+position is blocked', () => {
+  const form = emptySurvey({ department: '市场部', positionId: 'pos-mkt-ops', name: '线索跟进流程', ownerId: 'owner-li', surveyor: 'Mika', surveyDate: '2026-03-20', goal: '规范线索跟进动作与回传时效', nodes: [{ name: '接收线索', role: '市场运营专员', input: '', output: '线索记录', sla: '4h', system: '' }] });
+  const result = validateSurvey(form, p0Catalogs, [{ id: 'p1', department: '市场部', positionId: 'pos-mkt-ops', name: '线索跟进流程' }]);
+  assert.equal(result.errors.name, '同部门+岗位下流程名称已存在');
+});
+
+test('FR-P0-02 surveyToProcess keeps traceability fields and node count', () => {
+  const form = emptySurvey({ id: '', department: '市场部', positionId: 'pos-mkt-ops', name: '线索跟进流程', ownerId: 'owner-li', surveyor: 'Mika', surveyDate: '2026-03-20', goal: '规范线索跟进动作与回传时效', painPoints: '线索分配慢', status: '草稿', nodes: [{ name: '接收线索', role: '市场运营专员', input: '表单', output: '线索记录', sla: '4h', system: 'CRM' }] });
+  const record = surveyToProcess(form, null);
+  assert.equal(record.surveyor, 'Mika');
+  assert.equal(record.surveyDate, '2026-03-20');
+  assert.equal(record.positionId, 'pos-mkt-ops');
+  assert.equal(record.nodeCount, 1);
+  assert.equal(record.nodes[0].name, '接收线索');
 });

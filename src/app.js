@@ -2,13 +2,18 @@ import {
   STATUSES,
   canCreateSurvey,
   canManageMaster,
+  canSubmitSurvey,
   computeDashboard,
+  emptyNode,
+  emptySurvey,
   filterProcesses,
   isMasterEntryReferenced,
   roleLabel,
   statusClass,
+  surveyToProcess,
   toProcessView,
   validateMasterEntry,
+  validateSurvey,
 } from './model.js';
 import { loadFilters, loadState, saveFilters, saveState } from './storage.js';
 
@@ -24,6 +29,8 @@ const state = loadState();
 let filters = { ...loadFilters() };
 let role = window.localStorage.getItem('bgt.role') || 'it';
 let masterOpen = false;
+let draft = loadDraft() || emptySurvey({ surveyor: role === 'it' ? 'Mika' : '' });
+let surveyErrors = { errors: {}, nodeErrors: (draft.nodes || []).map(() => ({})) };
 
 function escapeHtml(value) {
   return String(value ?? '')
@@ -76,6 +83,95 @@ function options(items, selected, placeholder) {
 function applyFilters(next) {
   filters = { ...filters, ...next };
   saveFilters(filters);
+}
+
+function persistDraft() {
+  window.localStorage.setItem('bgt.survey.draft.v1', JSON.stringify(draft));
+}
+
+function loadDraft() {
+  try {
+    const raw = window.localStorage.getItem('bgt.survey.draft.v1');
+    if (!raw) return null;
+    return JSON.parse(raw);
+  } catch {
+    return null;
+  }
+}
+
+function resetSurveyErrors() {
+  surveyErrors = { errors: {}, nodeErrors: (draft.nodes || []).map(() => ({})) };
+}
+
+function syncDraftFromForm() {
+  const get = (id) => document.getElementById(id);
+  if (!get('surveyDepartment')) return;
+  draft.department = get('surveyDepartment').value;
+  draft.positionId = get('surveyPosition').value;
+  draft.name = get('surveyName').value;
+  draft.ownerId = get('surveyOwner').value;
+  draft.surveyor = get('surveySurveyor').value;
+  draft.surveyDate = get('surveyDate').value;
+  draft.goal = get('surveyGoal').value;
+  draft.painPoints = get('surveyPain').value;
+  const rows = Array.from(document.querySelectorAll('#nodeRows tr[data-node-index]'));
+  draft.nodes = rows.map((row, index) => {
+    const existing = draft.nodes[index] || emptyNode();
+    const value = (field) => row.querySelector(`[data-node-field="${field}"]`)?.value ?? '';
+    return { ...existing, name: value('name'), role: value('role'), input: value('input'), output: value('output'), sla: value('sla'), system: value('system') };
+  });
+  persistDraft();
+}
+
+function refreshSurveyPositions() {
+  const positionSelect = document.getElementById('surveyPosition');
+  const ownerSelect = document.getElementById('surveyOwner');
+  if (!positionSelect || !ownerSelect) return;
+  const positions = state.positions.filter((p) => !draft.department || p.department === draft.department);
+  const owners = state.owners.filter((o) => !draft.department || o.department === draft.department);
+  if (draft.positionId && !positions.some((p) => p.id === draft.positionId)) draft.positionId = '';
+  if (draft.ownerId && !owners.some((o) => o.id === draft.ownerId)) draft.ownerId = '';
+  positionSelect.innerHTML = options(positions, draft.positionId, '请选择岗位');
+  ownerSelect.innerHTML = options(owners, draft.ownerId, '请选择流程负责人');
+}
+
+function focusFirstError(result) {
+  const first = result.firstErrorField;
+  if (!first) return;
+  if (first.startsWith('node-')) {
+    const index = Number(first.split('-')[1]);
+    const row = document.querySelector(`#nodeRows tr[data-node-index="${index}"] [data-node-field]`);
+    row?.focus();
+    row?.scrollIntoView({ block: 'center' });
+    return;
+  }
+  const fieldMap = { department:'surveyDepartment', positionId:'surveyPosition', name:'surveyName', ownerId:'surveyOwner', surveyor:'surveySurveyor', surveyDate:'surveyDate', goal:'surveyGoal', painPoints:'surveyPain' };
+  const el = document.getElementById(fieldMap[first] || '');
+  el?.focus();
+  el?.scrollIntoView({ block: 'center' });
+}
+
+function saveDraftRecord(status) {
+  syncDraftFromForm();
+  const result = status === '审批中' ? canSubmitSurvey(draft, state, state.processes) : validateSurvey(draft, state, state.processes);
+  surveyErrors = result;
+  if (status === '审批中' && !result.ok) {
+    render();
+    showToast(`提交失败：请补齐 ${result.missing.join('、')}`, true);
+    focusFirstError(result);
+    return;
+  }
+  const existing = state.processes.find((p) => p.id === draft.id);
+  const record = surveyToProcess({ ...draft, status }, existing);
+  draft.id = record.id;
+  draft.status = record.status;
+  const idx = state.processes.findIndex((p) => p.id === record.id);
+  if (idx >= 0) state.processes[idx] = record; else state.processes.unshift(record);
+  saveState(state);
+  persistDraft();
+  resetSurveyErrors();
+  render();
+  showToast(status === '审批中' ? '已提交审批（本地示意），流程状态为审批中' : '已保存草稿，可继续编辑');
 }
 
 function clearFilters() {
@@ -188,12 +284,12 @@ function processesHtml() {
         <div class="panel-hd"><h2>流程台账</h2><span id="ledgerCount" class="badge b-gray"></span></div>
         <div class="panel-bd">
           <div class="filters">
-            <input class="input" id="filterKeyword" placeholder="搜索流程名称 / 岗位 / 负责人" value="${escapeHtml(filters.keyword || '')}">
-            <select class="input" id="filterDepartment">${options(state.departments.map((d) => ({ name: d.name })), filters.department, '全部部门')}</select>
-            <select class="input" id="filterPosition">${options(state.positions, filters.positionId, '全部岗位')}</select>
-            <select class="input" id="filterOwner">${options(state.owners, filters.ownerId, '全部负责人')}</select>
-            <select class="input" id="filterStatus">${options(STATUSES.map((s) => ({ name: s })), filters.status, '全部状态')}</select>
-            <select class="input" id="filterVersion">
+            <input class="input" data-filter="keyword" id="filterKeyword" placeholder="搜索流程名称 / 岗位 / 负责人" value="${escapeHtml(filters.keyword || '')}">
+            <select class="input" data-filter="department" id="filterDepartment">${options(state.departments.map((d) => ({ name: d.name })), filters.department, '全部部门')}</select>
+            <select class="input" data-filter="positionId" id="filterPosition">${options(state.positions, filters.positionId, '全部岗位')}</select>
+            <select class="input" data-filter="ownerId" id="filterOwner">${options(state.owners, filters.ownerId, '全部负责人')}</select>
+            <select class="input" data-filter="status" id="filterStatus">${options(STATUSES.map((s) => ({ name: s })), filters.status, '全部状态')}</select>
+            <select class="input" data-filter="versionFilter" id="filterVersion">
               <option value="">全部版本</option>
               <option value="hasSuggestion"${filters.versionFilter === 'hasSuggestion' ? ' selected' : ''}>有更新建议（P1 示意）</option>
               <option value="pendingRelease"${filters.versionFilter === 'pendingRelease' ? ' selected' : ''}>有待发布版本</option>
@@ -210,14 +306,74 @@ function processesHtml() {
     </section>`;
 }
 
+function fieldError(name) {
+  return surveyErrors.errors?.[name] ? `<div class="field-error">${escapeHtml(surveyErrors.errors[name])}</div>` : '';
+}
+
+function nodeFieldError(index, name) {
+  const e = surveyErrors.nodeErrors?.[index]?.[name];
+  return e ? `<div class="field-error">${escapeHtml(e)}</div>` : '';
+}
+
 function surveyHtml() {
+  const deptOptions = state.departments.map((d) => ({ name: d.name }));
+  const positions = state.positions.filter((p) => !draft.department || p.department === draft.department);
+  const owners = state.owners.filter((o) => !draft.department || o.department === draft.department);
+  const missing = surveyErrors.missing?.length ? `<div class="form-alert"><strong>提交校验未通过：</strong>请补齐 ${escapeHtml(surveyErrors.missing.join('、'))}。已定位到首个问题。</div>` : '';
   return `
     <section class="page">
-      <div class="page-head"><div><h1>新建调研</h1><p class="sub">入口由流程台账保留</p></div></div>
-      <div class="panel"><div class="panel-bd">
-        <p>调研录入功能由 <strong>WODE0304-23 / FR-P0-02</strong> 实现；当前子任务仅交付台账与入口跳转。</p>
-        <button class="btn" data-back-ledger>返回流程台账</button>
-      </div></div>
+      <div class="page-head">
+        <div><h1>新建调研记录</h1><p class="sub">WODE0304-23 / FR-P0-02 · 草稿自动保留在本地</p></div>
+        <div class="head-actions"><button class="btn" data-back-ledger>返回流程台账</button></div>
+      </div>
+      <div class="panel">
+        <div class="panel-hd"><h2>调研信息</h2><span class="badge b-${statusClass(draft.status || '草稿')}">${escapeHtml(draft.status || '草稿')}</span></div>
+        <div class="panel-bd">
+          ${missing}
+          <div class="form-grid">
+            <label class="field"><span>部门 <i>*</i></span><select class="input" id="surveyDepartment">${options(deptOptions, draft.department, '请选择部门')}</select>${fieldError('department')}</label>
+            <label class="field"><span>岗位 <i>*</i></span><select class="input" id="surveyPosition">${options(positions, draft.positionId, '请选择岗位')}</select>${fieldError('positionId')}</label>
+            <label class="field"><span>流程名称 <i>*</i></span><input class="input" id="surveyName" maxlength="50" value="${escapeHtml(draft.name)}" placeholder="2-50 字">${fieldError('name')}</label>
+            <label class="field"><span>流程负责人 <i>*</i></span><select class="input" id="surveyOwner">${options(owners, draft.ownerId, '请选择流程负责人')}</select>${fieldError('ownerId')}</label>
+            <label class="field"><span>调研人（IT 调研员） <i>*</i></span><input class="input" id="surveySurveyor" maxlength="30" value="${escapeHtml(draft.surveyor)}" placeholder="如 Mika">${fieldError('surveyor')}</label>
+            <label class="field"><span>调研日期 <i>*</i></span><input class="input" id="surveyDate" type="date" value="${escapeHtml(draft.surveyDate)}">${fieldError('surveyDate')}</label>
+            <label class="field full"><span>流程目标 <i>*</i></span><textarea class="input textarea" id="surveyGoal" maxlength="500" placeholder="10-500 字，描述流程目标">${escapeHtml(draft.goal)}</textarea><div class="field-meta">${String(draft.goal||'').length}/500</div>${fieldError('goal')}</label>
+            <label class="field full"><span>调研备注/痛点</span><textarea class="input textarea" id="surveyPain" maxlength="1000" placeholder="可选，记录痛点与备注">${escapeHtml(draft.painPoints)}</textarea><div class="field-meta">${String(draft.painPoints||'').length}/1000</div>${fieldError('painPoints')}</label>
+          </div>
+        </div>
+      </div>
+
+      <div class="panel">
+        <div class="panel-hd"><h2>流程节点录入 <span class="sub">支持增删与排序</span></h2><button class="btn small" id="addNodeBtn" type="button">+ 添加节点</button></div>
+        <div class="panel-bd">
+          <div class="muted-note">提交前至少 1 个有效节点；有效节点需包含节点名称、负责角色、输出物、SLA/耗时。</div>
+          <table class="node-edit-table">
+            <thead><tr><th>#</th><th>节点名称 *</th><th>负责角色 *</th><th>输入</th><th>输出物 *</th><th>SLA/耗时 *</th><th>系统/工具</th><th>操作</th></tr></thead>
+            <tbody id="nodeRows">
+              ${(draft.nodes || []).map((node, index) => `
+                <tr data-node-index="${index}">
+                  <td class="seq">${index + 1}</td>
+                  <td><input class="input cell" data-node-field="name" value="${escapeHtml(node.name)}" placeholder="2-40 字">${nodeFieldError(index,'name')}</td>
+                  <td><input class="input cell" data-node-field="role" value="${escapeHtml(node.role)}" placeholder="角色">${nodeFieldError(index,'role')}</td>
+                  <td><input class="input cell" data-node-field="input" value="${escapeHtml(node.input)}" placeholder="可选">${nodeFieldError(index,'input')}</td>
+                  <td><input class="input cell" data-node-field="output" value="${escapeHtml(node.output)}" placeholder="2-100 字">${nodeFieldError(index,'output')}</td>
+                  <td><input class="input cell" data-node-field="sla" value="${escapeHtml(node.sla)}" placeholder="如 4h/1d">${nodeFieldError(index,'sla')}</td>
+                  <td><input class="input cell" data-node-field="system" value="${escapeHtml(node.system)}" placeholder="可选">${nodeFieldError(index,'system')}</td>
+                  <td class="node-actions">
+                    <button type="button" class="link" data-node-move="up" data-node-index="${index}">上移</button>
+                    <button type="button" class="link" data-node-move="down" data-node-index="${index}">下移</button>
+                    <button type="button" class="link danger" data-node-delete="${index}">删除</button>
+                  </td>
+                </tr>`).join('')}
+            </tbody>
+          </table>
+          <div class="form-actions">
+            <button class="btn" id="saveDraftBtn" type="button">保存草稿</button>
+            <button class="btn primary" id="submitSurveyBtn" type="button">提交审批</button>
+            <span class="muted-note" id="surveySaveHint">保存后记录为草稿，可再次编辑；提交前将校验必填项与有效节点。</span>
+          </div>
+        </div>
+      </div>
     </section>`;
 }
 
@@ -233,28 +389,29 @@ function render() {
 }
 
 function openDetail(id) {
-  const process = state.processes.find((item) => item.id === id);
-  if (!process) {
-    showToast('数据不存在或已被删除', true);
-    return;
-  }
-  const view = toProcessView(process, state);
-  drawerTitle.textContent = `${view.name} · ${view.currentVersion}`;
+  const process = toProcessView(state.processes.find((item) => item.id === id), state);
+  if (!process) return;
+  const position = state.positions.find((item) => item.id === process.positionId);
+  drawerTitle.textContent = process.name;
   drawerBody.innerHTML = `
-    <dl class="detail-list">
-      <div><dt>所属部门/岗位</dt><dd>${escapeHtml(view.department)} / ${escapeHtml(view.positionName)}</dd></div>
-      <div><dt>流程负责人</dt><dd>${escapeHtml(view.ownerName)}</dd></div>
-      <div><dt>当前版本</dt><dd>${escapeHtml(view.currentVersion)}</dd></div>
-      <div><dt>状态</dt><dd>${badge(view.status)}</dd></div>
-      <div><dt>最近更新</dt><dd>${escapeHtml(view.updatedAt)}</dd></div>
-    </dl>
-    <h3>节点序列（只读）</h3>
-    <table class="node-table">
-      <thead><tr><th>#</th><th>节点名称</th><th>负责角色</th><th>输入</th><th>输出物</th><th>SLA/耗时</th><th>系统/工具</th></tr></thead>
-      <tbody>${(view.nodes || []).map((node, index) => `
-        <tr><td>${index + 1}</td><td>${escapeHtml(node.name)}</td><td>${escapeHtml(node.role)}</td><td>${escapeHtml(node.input)}</td><td>${escapeHtml(node.output)}</td><td>${escapeHtml(node.sla)}</td><td>${escapeHtml(node.system)}</td></tr>`).join('')}</tbody>
-    </table>
-    <p class="muted-note">流程详情完整能力见 WODE0304-25 / FR-P0-03；此处为台账查看入口。</p>`;
+    <div class="detail-grid">
+      <div><span class="k">部门 / 岗位</span><div>${escapeHtml(process.department)} / ${escapeHtml(process.positionName)}</div></div>
+      <div><span class="k">流程负责人</span><div>${escapeHtml(process.ownerName)}</div></div>
+      <div><span class="k">调研人（IT 调研员）</span><div>${escapeHtml(process.surveyor || '—')}</div></div>
+      <div><span class="k">调研日期</span><div>${escapeHtml(process.surveyDate || '—')}</div></div>
+      <div><span class="k">当前版本</span><div>${escapeHtml(process.currentVersion)}</div></div>
+      <div><span class="k">状态</span><div>${badge(process.status)}</div></div>
+      <div><span class="k">岗位职责</span><div>${escapeHtml(position?.responsibility || '—')}</div></div>
+      <div><span class="k">最近更新</span><div>${escapeHtml(process.updatedAt)}</div></div>
+    </div>
+    <h3 class="section-title">流程目标</h3>
+    <p class="goal">${escapeHtml(process.goal)}</p>
+    <h3 class="section-title">调研备注/痛点</h3>
+    <p class="goal">${escapeHtml(process.painPoints || '—')}</p>
+    <h3 class="section-title">流程节点（${(process.nodes || []).length}）</h3>
+    <table class="node-table"><thead><tr><th>#</th><th>节点</th><th>角色</th><th>输入</th><th>输出</th><th>SLA</th><th>系统</th></tr></thead>
+      <tbody>${(process.nodes || []).map((node, index) => `<tr><td>${index + 1}</td><td>${escapeHtml(node.name)}</td><td>${escapeHtml(node.role)}</td><td>${escapeHtml(node.input || '—')}</td><td>${escapeHtml(node.output)}</td><td>${escapeHtml(node.sla)}</td><td>${escapeHtml(node.system || '—')}</td></tr>`).join('')}</tbody>
+    </table>`;
   drawer.hidden = false;
 }
 
@@ -287,8 +444,51 @@ app.addEventListener('toggle', (event) => {
 app.addEventListener('click', (event) => {
   const target = event.target.closest('button, [data-dept], [data-card-filter]');
   if (!target) return;
+  if (target.id === 'addNodeBtn') {
+    syncDraftFromForm();
+    draft.nodes.push(emptyNode());
+    persistDraft();
+    resetSurveyErrors();
+    render();
+    return;
+  }
+  if (target.id === 'saveDraftBtn') {
+    saveDraftRecord('草稿');
+    return;
+  }
+  if (target.id === 'submitSurveyBtn') {
+    saveDraftRecord('审批中');
+    return;
+  }
+  if (target.dataset.nodeDelete !== undefined) {
+    syncDraftFromForm();
+    const index = Number(target.dataset.nodeDelete);
+    if (draft.nodes.length <= 1) { showToast('至少保留 1 行节点，可清空内容后保存草稿', true); return; }
+    draft.nodes.splice(index, 1);
+    persistDraft();
+    resetSurveyErrors();
+    render();
+    return;
+  }
+  if (target.dataset.nodeMove) {
+    syncDraftFromForm();
+    const index = Number(target.dataset.nodeIndex);
+    const dir = target.dataset.nodeMove;
+    const to = dir === 'up' ? index - 1 : index + 1;
+    if (to < 0 || to >= draft.nodes.length) return;
+    const [item] = draft.nodes.splice(index, 1);
+    draft.nodes.splice(to, 0, item);
+    persistDraft();
+    resetSurveyErrors();
+    render();
+    return;
+  }
   if (target.dataset.view) return openDetail(target.dataset.view);
-  if (target.dataset.gotoSurvey !== undefined) return setRoute('survey');
+  if (target.dataset.gotoSurvey !== undefined) {
+    if (!canCreateSurvey(role)) { showToast('当前角色无权新建调研', true); return; }
+    resetSurveyErrors();
+    return setRoute('survey');
+  }
   if (target.dataset.backLedger !== undefined) return setRoute('processes');
   if (target.dataset.clearFilters !== undefined) {
     clearFilters();
@@ -319,6 +519,36 @@ app.addEventListener('click', (event) => {
     saveState(state);
     render();
     showToast('已删除基础数据');
+  }
+});
+
+app.addEventListener('change', (event) => {
+  const filter = event.target.dataset.filter;
+  if (filter) {
+    applyFilters({ [filter]: event.target.value });
+    refreshTable();
+    return;
+  }
+  if (event.target.id === 'surveyDepartment') {
+    syncDraftFromForm();
+    refreshSurveyPositions();
+    persistDraft();
+  }
+});
+
+app.addEventListener('input', (event) => {
+  const filter = event.target.dataset.filter;
+  if (filter === 'keyword') {
+    applyFilters({ keyword: event.target.value });
+    refreshTable();
+    return;
+  }
+  if (event.target.closest('#surveyDepartment, #surveyPosition, #surveyName, #surveyOwner, #surveySurveyor, #surveyDate, #surveyGoal, #surveyPain, [data-node-field]')) {
+    if (event.target.id === 'surveyGoal' || event.target.id === 'surveyPain') {
+      const meta = event.target.parentElement?.querySelector('.field-meta');
+      if (meta) meta.textContent = `${event.target.value.length}/${event.target.id === 'surveyGoal' ? 500 : 1000}`;
+    }
+    syncDraftFromForm();
   }
 });
 
