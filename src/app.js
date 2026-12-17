@@ -23,6 +23,7 @@ const toast = document.getElementById('toast');
 const state = loadState();
 let filters = { ...loadFilters() };
 let role = window.localStorage.getItem('bgt.role') || 'it';
+let masterOpen = false;
 
 function escapeHtml(value) {
   return String(value ?? '')
@@ -118,7 +119,7 @@ function masterPanelHtml() {
   if (!canManageMaster(role)) return '';
   const deptOptions = state.departments.map((item) => item.name);
   return `
-    <details class="master-panel">
+    <details class="master-panel"${masterOpen ? ' open' : ''}>
       <summary>基础数据维护（部门 / 岗位 / 流程负责人）</summary>
       <div class="master-grid">
         <form data-add="departments">
@@ -188,7 +189,7 @@ function processesHtml() {
         <div class="panel-bd">
           <div class="filters">
             <input class="input" id="filterKeyword" placeholder="搜索流程名称 / 岗位 / 负责人" value="${escapeHtml(filters.keyword || '')}">
-            <select class="input" id="filterDepartment">${options(state.departments.map((d) => d.name), filters.department, '全部部门')}</select>
+            <select class="input" id="filterDepartment">${options(state.departments.map((d) => ({ name: d.name })), filters.department, '全部部门')}</select>
             <select class="input" id="filterPosition">${options(state.positions, filters.positionId, '全部岗位')}</select>
             <select class="input" id="filterOwner">${options(state.owners, filters.ownerId, '全部负责人')}</select>
             <select class="input" id="filterStatus">${options(STATUSES.map((s) => ({ name: s })), filters.status, '全部状态')}</select>
@@ -277,6 +278,11 @@ app.addEventListener('input', (event) => {
   }
   refreshTable();
 });
+
+app.addEventListener('toggle', (event) => {
+  const panel = event.target.closest('.master-panel');
+  if (panel) masterOpen = panel.open;
+}, true);
 
 app.addEventListener('click', (event) => {
   const target = event.target.closest('button, [data-dept], [data-card-filter]');
