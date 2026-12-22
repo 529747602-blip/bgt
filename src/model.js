@@ -347,6 +347,7 @@ export function filterProcesses(processes, filters = {}, catalogs = {}) {
       if (filters.status && process.status !== filters.status) return false;
       if (filters.versionFilter === 'hasSuggestion' && !(process.suggestionCount > 0)) return false;
       if (filters.versionFilter === 'pendingRelease' && process.status !== '审批中') return false;
+      if (filters.versionFilter === 'surveyedOnly' && ['草稿','补充中'].includes(process.status)) return false;
       if (keyword) {
         const haystack = normalizeText(`${process.name} ${process.positionName} ${process.ownerName}`);
         if (!haystack.includes(keyword)) return false;
@@ -356,11 +357,11 @@ export function filterProcesses(processes, filters = {}, catalogs = {}) {
     .sort((a, b) => String(b.updatedAt).localeCompare(String(a.updatedAt)));
 }
 
-export function computeDashboard(processes, catalogs = {}) {
+export function computeDashboard(processes, catalogs = {}, approvals = [], role = 'viewer', userName = '') {
   const views = (processes || []).map((process) => toProcessView(process, catalogs));
   const total = views.length;
   const effective = views.filter((item) => item.status === '已生效').length;
-  const pending = views.filter((item) => item.status === '审批中').length;
+  const approvalPending = approvals && approvals.length ? (approvals || []).filter((t) => t.status === '审批中').length : views.filter((item) => item.status === '审批中').length;
   const surveyed = views.filter((item) => !['草稿', '补充中'].includes(item.status)).length;
   const positions = catalogs.positions || [];
   const departments = catalogs.departments || [];
@@ -371,16 +372,31 @@ export function computeDashboard(processes, catalogs = {}) {
     const deptEffective = deptProcesses.filter((item) => item.status === '已生效').length;
     const progress = deptPositions.length ? Math.round((deptSurveyed / deptPositions.length) * 100) : 0;
     let state = '需跟进';
-    if (progress >= 100) state = '已完成';
+    if (progress >= 100 && deptPositions.length > 0) state = '已完成';
     else if (progress >= 70) state = '进行中';
     return { name: department.name, positionCount: deptPositions.length, surveyed: deptSurveyed, effective: deptEffective, progress, state };
   });
+
+  const todos = [];
+  (approvals || []).filter((t) => t.status === '审批中' && canApprove(role)).slice(0, 8).forEach((t) => {
+    todos.push({ type: '审批', title: `${t.processName} 待审批`, meta: `${t.department || '-'} · ${t.submitter || '-'}提交`, route: 'approvals', id: t.id });
+  });
+  if (canCreateSurvey(role)) {
+    views.filter((p) => ['草稿', '已驳回', '补充中'].includes(p.status)).slice(0, 8).forEach((p) => {
+      todos.push({ type: '补充调研', title: `${p.name} 待补充`, meta: `${p.department || '-'} · ${p.status}`, route: `survey?edit=${encodeURIComponent(p.id)}`, id: p.id });
+    });
+  }
+  // dedupe by route+id and cap
+  const seen = new Set();
+  const todoItems = todos.filter((t) => { const k = t.route+t.id; if (seen.has(k)) return false; seen.add(k); return true; }).slice(0, 8);
+
   return {
     managed: total,
     completionRate: total ? Math.round((surveyed / total) * 100) : 0,
-    pending,
+    pending: approvalPending,
     effective,
     departmentRows,
+    todoItems,
   };
 }
 

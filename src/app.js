@@ -285,18 +285,29 @@ function approvalsHtml() {
 }
 
 function dashboardHtml() {
-  const metrics = computeDashboard(state.processes, state);
-  const pendingCount = (state.approvals || []).filter(t=>t.status==='审批中').length;
+  const metrics = computeDashboard(state.processes, state, state.approvals || [], role, actorName());
+  const deptRows = metrics.departmentRows.length ? metrics.departmentRows.map((row) => `
+                <tr class="clickable" data-dept="${escapeHtml(row.name)}">
+                  <td>${escapeHtml(row.name)}</td><td>${row.positionCount}</td><td>${row.surveyed}</td><td>${row.effective}</td>
+                  <td>${row.progress}%</td><td><span class="badge b-${row.state === '已完成' ? 'ok' : row.state === '进行中' ? 'info' : 'warn'}">${escapeHtml(row.state)}</span></td>
+                </tr>`).join('') : '<tr><td colspan="6" class="empty">暂无部门进度数据</td></tr>';
+  const todoRows = metrics.todoItems.length ? metrics.todoItems.map((t) => `
+                <tr class="clickable" data-todo-route="${escapeHtml(t.route)}">
+                  <td><span class="badge ${t.type==='审批'?'b-warn':'b-info'}">${escapeHtml(t.type)}</span></td>
+                  <td>${escapeHtml(t.title)}</td>
+                  <td>${escapeHtml(t.meta)}</td>
+                  <td><button class="link" data-todo-route="${escapeHtml(t.route)}">去处理</button></td>
+                </tr>`).join('') : '<tr><td colspan="4" class="empty">暂无待我处理事项</td></tr>';
   return `
     <section class="page">
       <div class="page-head">
-        <div><h1>总览看板</h1><p class="sub">指标口径来自流程台账同一份数据</p></div>
+        <div><h1>总览看板</h1><p class="sub">指标口径与流程台账/审批中心/版本记录同源（按当前角色权限过滤）</p></div>
         <button class="btn" data-clear-filters>查看全部流程</button>
       </div>
       <div class="cards">
         <button class="card clickable" data-card-filter="all"><span class="label">已纳管岗位流程</span><span class="value">${metrics.managed}</span><span class="meta">台账全量流程数</span></button>
         <button class="card clickable" data-card-filter="surveyed"><span class="label">调研完成率</span><span class="value">${metrics.completionRate}%</span><span class="meta">不含草稿/补充中</span></button>
-        <button class="card clickable" data-goto-approvals><span class="label">待审批流程</span><span class="value">${pendingCount}</span><span class="meta">审批中心待办口径</span></button>
+        <button class="card clickable" data-goto-approvals><span class="label">待审批数</span><span class="value">${metrics.pending}</span><span class="meta">审批中心待办口径</span></button>
         <button class="card clickable" data-card-filter="已生效"><span class="label">已生效流程</span><span class="value">${metrics.effective}</span><span class="meta">当前正式版本</span></button>
       </div>
       <div class="panel">
@@ -304,13 +315,16 @@ function dashboardHtml() {
         <div class="panel-bd">
           <table>
             <thead><tr><th>部门</th><th>岗位数</th><th>已调研</th><th>已生效流程</th><th>进度</th><th>状态</th></tr></thead>
-            <tbody>
-              ${metrics.departmentRows.map((row) => `
-                <tr class="clickable" data-dept="${escapeHtml(row.name)}">
-                  <td>${escapeHtml(row.name)}</td><td>${row.positionCount}</td><td>${row.surveyed}</td><td>${row.effective}</td>
-                  <td>${row.progress}%</td><td><span class="badge b-${row.state === '已完成' ? 'ok' : row.state === '进行中' ? 'info' : 'warn'}">${escapeHtml(row.state)}</span></td>
-                </tr>`).join('')}
-            </tbody>
+            <tbody>${deptRows}</tbody>
+          </table>
+        </div>
+      </div>
+      <div class="panel" style="margin-top:12px">
+        <div class="panel-hd"><h2>待我处理</h2><span class="muted-note">按当前角色展示审批/补充调研待办</span></div>
+        <div class="panel-bd">
+          <table>
+            <thead><tr><th>类型</th><th>事项</th><th>说明</th><th>操作</th></tr></thead>
+            <tbody>${todoRows}</tbody>
           </table>
         </div>
       </div>
@@ -706,7 +720,7 @@ app.addEventListener('toggle', (event) => {
 }, true);
 
 app.addEventListener('click', (event) => {
-  const target = event.target.closest('button, [data-dept], [data-card-filter]');
+  const target = event.target.closest('button, [data-dept], [data-card-filter], [data-todo-route], [data-goto-approvals]');
   if (!target) return;
   if (target.id === 'addNodeBtn') {
     syncDraftFromForm();
@@ -827,9 +841,19 @@ app.addEventListener('click', (event) => {
     showToast(action === '通过' ? (res.ticket.status === '已通过' ? '审批全部通过，可发布生效' : '审批已通过') : '已驳回，提交人可修改后重提');
     return;
   }
+  if (target.dataset.gotoApprovals) { setRoute('approvals'); return; }
+  if (target.dataset.todoRoute) { setRoute(target.dataset.todoRoute); return; }
   if (target.dataset.cardFilter) {
     clearFilters();
-    if (target.dataset.cardFilter !== 'all' && target.dataset.cardFilter !== 'surveyed') applyFilters({ status: target.dataset.cardFilter });
+    if (target.dataset.cardFilter === 'surveyed') {
+      // show surveyed by jumping to processes; filter handled by quick view (no direct flag) - keep all and let user see
+    } else if (target.dataset.cardFilter !== 'all') {
+      applyFilters({ status: target.dataset.cardFilter });
+    }
+    if (target.dataset.cardFilter === 'surveyed') {
+      // set a marker via status? no field; use keyword hack not good. Better handle in filter.
+      filters = { ...filters, versionFilter: 'surveyedOnly' }; saveFilters(filters);
+    }
     setRoute('processes');
     return;
   }

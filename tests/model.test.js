@@ -200,3 +200,32 @@ test('FR-P0-05 未通过审批不可发布且记录不可覆盖', () => {
   assert.equal(bad2.ok, false);
   assert.equal(JSON.stringify(process.versions), before);
 });
+
+test('FR-P0-06 看板指标口径与待我处理按角色过滤', () => {
+  const approvals = [
+    { id: 'a1', processId: 'p2', processName: '费用报销流程', department: '财务部', submitter: 'Mika', status: '审批中' },
+    { id: 'a2', processId: 'p1', processName: '线索跟进流程', department: '销售部', submitter: 'Mika', status: '已通过' },
+  ];
+  const dashboard = computeDashboard(processes, catalogs, approvals, 'approver', '审批人');
+  assert.equal(dashboard.managed, 3);
+  assert.equal(dashboard.effective, 1);
+  assert.equal(dashboard.pending, 1); // 与审批中心待审批口径一致（审批中单数）
+  assert.equal(dashboard.completionRate, 67); // 2/3 不含草稿
+  const sales = dashboard.departmentRows.find(r => r.name === '销售部');
+  assert.equal(sales.positionCount, 1);
+  assert.equal(sales.surveyed, 1);
+  assert.equal(sales.effective, 1);
+  assert.equal(dashboard.todoItems.some(t => t.type === '审批' && t.route === 'approvals'), true);
+
+  const viewer = computeDashboard(processes, catalogs, approvals, 'viewer', '访客');
+  assert.equal(viewer.pending, 1);
+  assert.equal(viewer.todoItems.some(t => t.type === '审批'), false); // viewer无审批待办
+});
+
+test('FR-P0-06 空数据返回空态指标不异常', () => {
+  const dashboard = computeDashboard([], { departments: [], positions: [] }, [], 'viewer', '');
+  assert.equal(dashboard.managed, 0);
+  assert.equal(dashboard.completionRate, 0);
+  assert.deepEqual(dashboard.departmentRows, []);
+  assert.deepEqual(dashboard.todoItems, []);
+});
