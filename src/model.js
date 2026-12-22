@@ -1,5 +1,27 @@
 export const STATUSES = ['草稿', '审批中', '已生效', '历史归档', '已驳回', '补充中'];
 
+export const PROCESS_STATUS_TRANSITIONS = {
+  '草稿': ['审批中'],
+  '审批中': ['已驳回', '已生效', '草稿'],
+  '已驳回': ['草稿', '审批中'],
+  '已生效': ['历史归档'],
+  '历史归档': [],
+  '补充中': ['草稿', '审批中'],
+};
+
+export function canTransitionProcessStatus(from, to) {
+  if (from === to) return true;
+  const allowed = PROCESS_STATUS_TRANSITIONS[from] || [];
+  return allowed.includes(to);
+}
+
+export function assertProcessTransition(from, to) {
+  if (!canTransitionProcessStatus(from, to)) {
+    return { ok: false, error: `非法状态流转：${from || '空'} -> ${to}` };
+  }
+  return { ok: true };
+}
+
 export const STATUS_TRANSITIONS = {
   '草稿': ['审批中'],
   '审批中': ['已驳回', '已生效', '草稿'],
@@ -382,6 +404,57 @@ export function computeDashboard(processes, catalogs = {}) {
     effective,
     departmentRows,
   };
+}
+
+export function computeDashboardTodos({ approvals = [], processes = [], role = '', userName = '' } = {}) {
+  const todos = [];
+  const canHandleApproval = canApprove(role);
+  (approvals || []).forEach((ticket) => {
+    if (ticket?.status === '审批中' && canHandleApproval) {
+      const cur = ticket.nodes?.[ticket.currentNodeIndex] || ticket.nodes?.find((n) => n.status === '待审批');
+      todos.push({
+        id: `approval:${ticket.id}`,
+        type: 'approval',
+        title: `审批：${ticket.processName || '未命名流程'}`,
+        meta: `${ticket.department || '未分部门'} / ${cur?.name || '待审批'}`,
+        status: ticket.status,
+        time: ticket.submitTime || '',
+        route: '#/approvals',
+        processId: ticket.processId || '',
+      });
+    }
+    if (ticket?.status === '已驳回' && ticket.submitter && ticket.submitter === userName) {
+      todos.push({
+        id: `rework:${ticket.id}`,
+        type: 'rework',
+        title: `补充/重提：${ticket.processName || '未命名流程'}`,
+        meta: `${ticket.department || '未分部门'} / 被驳回待处理`,
+        status: ticket.status,
+        time: (ticket.history || []).slice(-1)[0]?.time || ticket.submitTime || '',
+        route: ticket.processId ? `#/processes/${encodeURIComponent(ticket.processId)}` : '#/approvals',
+        processId: ticket.processId || '',
+      });
+    }
+  });
+
+  (processes || []).forEach((process) => {
+    if (process?.status === '补充中') {
+      todos.push({
+        id: `survey:${process.id}`,
+        type: 'survey',
+        title: `补充调研：${process.name || '未命名流程'}`,
+        meta: `${process.department || '未分部门'} / ${process.updatedAt || ''}`,
+        status: process.status,
+        time: process.updatedAt || '',
+        route: `#/processes/${encodeURIComponent(process.id)}`,
+        processId: process.id,
+      });
+    }
+  });
+
+  return todos
+    .filter((item) => canViewProcessLedger(role) || item.type === 'approval')
+    .sort((a, b) => String(b.time || '').localeCompare(String(a.time || '')));
 }
 
 export function validateMasterEntry(type, entry, catalogs = {}) {

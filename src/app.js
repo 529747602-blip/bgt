@@ -11,6 +11,7 @@ import {
   canViewProcessDetail,
   canViewProcessLedger,
   computeDashboard,
+  computeDashboardTodos,
   createApprovalTicket,
   ensureVersionRecords,
   emptyNode,
@@ -285,33 +286,60 @@ function approvalsHtml() {
 }
 
 function dashboardHtml() {
+  if (!canViewProcessLedger(role)) {
+    return `
+      <section class="page">
+        <div class="page-head"><div><h1>总览看板</h1><p class="sub">FR-P0-06</p></div></div>
+        <div class="panel"><div class="panel-bd empty-state"><div class="empty-icon">!</div><p>无权限访问/操作，请联系管理员</p></div></div>
+      </section>`;
+  }
   const metrics = computeDashboard(state.processes, state);
   const pendingCount = (state.approvals || []).filter(t=>t.status==='审批中').length;
-  return `
-    <section class="page">
-      <div class="page-head">
-        <div><h1>总览看板</h1><p class="sub">指标口径来自流程台账同一份数据</p></div>
-        <button class="btn" data-clear-filters>查看全部流程</button>
-      </div>
-      <div class="cards">
-        <button class="card clickable" data-card-filter="all"><span class="label">已纳管岗位流程</span><span class="value">${metrics.managed}</span><span class="meta">台账全量流程数</span></button>
-        <button class="card clickable" data-card-filter="surveyed"><span class="label">调研完成率</span><span class="value">${metrics.completionRate}%</span><span class="meta">不含草稿/补充中</span></button>
-        <button class="card clickable" data-goto-approvals><span class="label">待审批流程</span><span class="value">${pendingCount}</span><span class="meta">审批中心待办口径</span></button>
-        <button class="card clickable" data-card-filter="已生效"><span class="label">已生效流程</span><span class="value">${metrics.effective}</span><span class="meta">当前正式版本</span></button>
-      </div>
-      <div class="panel">
-        <div class="panel-hd"><h2>流程调研进度 <span class="sub">按部门</span></h2><span class="badge b-info">与台账同源</span></div>
-        <div class="panel-bd">
-          <table>
-            <thead><tr><th>部门</th><th>岗位数</th><th>已调研</th><th>已生效流程</th><th>进度</th><th>状态</th></tr></thead>
-            <tbody>
-              ${metrics.departmentRows.map((row) => `
+  const todos = computeDashboardTodos({ approvals: state.approvals || [], processes: state.processes || [], role, userName: actorName() });
+  const deptRows = metrics.departmentRows.length ? metrics.departmentRows.map((row) => `
                 <tr class="clickable" data-dept="${escapeHtml(row.name)}">
                   <td>${escapeHtml(row.name)}</td><td>${row.positionCount}</td><td>${row.surveyed}</td><td>${row.effective}</td>
                   <td>${row.progress}%</td><td><span class="badge b-${row.state === '已完成' ? 'ok' : row.state === '进行中' ? 'info' : 'warn'}">${escapeHtml(row.state)}</span></td>
-                </tr>`).join('')}
-            </tbody>
-          </table>
+                </tr>`).join('') : '<tr><td colspan="6" class="empty">暂无部门进度数据</td></tr>';
+  const todoRows = todos.length ? todos.map((item) => `
+                <tr class="clickable" data-goto-route="${escapeHtml(item.route)}">
+                  <td><span class="badge b-${item.type === 'approval' ? 'warn' : item.type === 'rework' ? 'risk' : 'info'}">${escapeHtml(item.type === 'approval' ? '审批' : item.type === 'rework' ? '驳回待补充' : '补充调研')}</span></td>
+                  <td>${escapeHtml(item.title)}</td>
+                  <td>${escapeHtml(item.meta || '-')}</td>
+                  <td>${escapeHtml(item.time || '-')}</td>
+                  <td><button class="link" data-goto-route="${escapeHtml(item.route)}">去处理</button></td>
+                </tr>`).join('') : '<tr><td colspan="5" class="empty">暂无待我处理事项</td></tr>';
+  return `
+    <section class="page">
+      <div class="page-head">
+        <div><h1>总览看板</h1><p class="sub">指标口径来自流程台账/审批/版本同源数据（WODE0304-31/FR-P0-06）</p></div>
+        <button class="btn" data-clear-filters>查看全部流程</button>
+      </div>
+      <div class="cards">
+        <button class="card clickable" data-card-filter="all"><span class="label">已纳管岗位流程数</span><span class="value">${metrics.managed}</span><span class="meta">台账全量流程数</span></button>
+        <button class="card clickable" data-card-filter="surveyed"><span class="label">调研完成率</span><span class="value">${metrics.completionRate}%</span><span class="meta">不含草稿/补充中</span></button>
+        <button class="card clickable" data-goto-approvals><span class="label">待审批数</span><span class="value">${pendingCount}</span><span class="meta">审批中心待办口径</span></button>
+        <button class="card clickable" data-card-filter="已生效"><span class="label">已生效流程数</span><span class="value">${metrics.effective}</span><span class="meta">当前正式版本</span></button>
+      </div>
+      <div class="dashboard-split">
+        <div class="panel">
+          <div class="panel-hd"><h2>流程调研进度 <span class="sub">按部门</span></h2><span class="badge b-info">与台账同源</span></div>
+          <div class="panel-bd">
+            <table>
+              <thead><tr><th>部门</th><th>岗位数</th><th>已调研</th><th>已生效流程</th><th>进度</th><th>状态</th></tr></thead>
+              <tbody>${deptRows}</tbody>
+            </table>
+          </div>
+        </div>
+        <div class="panel">
+          <div class="panel-hd"><h2>待我处理</h2><span class="badge b-warn">${todos.length} 项</span></div>
+          <div class="panel-bd">
+            <p class="muted-note">展示当前角色相关待办（审批/补充调研），点击可跳转到对应页面。</p>
+            <table>
+              <thead><tr><th>类型</th><th>事项</th><th>说明</th><th>时间</th><th>操作</th></tr></thead>
+              <tbody>${todoRows}</tbody>
+            </table>
+          </div>
         </div>
       </div>
     </section>`;
@@ -353,7 +381,7 @@ function rowsHtml() {
   if (!rows.length) {
     const create = canCreateSurvey(role)
       ? '<button class="btn primary small" data-goto-survey>+ 新建调研</button>'
-      : '<span class="muted">请联系有权限的角色新建调研</span>';
+      : '<span class="muted">当前角色仅可查看，请联系有权限角色新建调研</span>';
     return `<tr><td colspan="9" class="empty"><div class="empty-icon">○</div><p>暂无流程数据，可新建调研或调整筛选</p>${create}</td></tr>`;
   }
   return rows.map((item) => `
@@ -762,6 +790,12 @@ app.addEventListener('click', (event) => {
   }
   if (target.dataset.gotoApprovals !== undefined) {
     setRoute('approvals');
+    return;
+  }
+  if (target.dataset.gotoRoute) {
+    const route = target.dataset.gotoRoute;
+    if (route.startsWith('#/')) window.location.hash = route;
+    else setRoute(route.replace(/^#?\//,''));
     return;
   }
   if (target.dataset.approvalTab) {

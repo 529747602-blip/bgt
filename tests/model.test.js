@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
   canSubmitSurvey,
+  computeDashboardTodos,
   canViewProcessDetail,
   canViewProcessLedger,
   computeDashboard,
@@ -199,4 +200,33 @@ test('FR-P0-05 未通过审批不可发布且记录不可覆盖', () => {
   const bad2 = publishProcess(process, { id: 'ap-y', processId: 'p1', status: '已通过' }, '负责人', '2026-12-22 10:00');
   assert.equal(bad2.ok, false);
   assert.equal(JSON.stringify(process.versions), before);
+});
+
+
+test('FR-P0-06 dashboard todos include pending approvals for approver and rejected mine for submitter', () => {
+  const approvals = [
+    { id: 'a1', processId: 'p2', processName: '费用报销流程', department: '财务部', submitter: 'Mika', submitTime: '2026-12-16 11:05', status: '审批中', currentNodeIndex: 0, nodes: [{name:'部门主管审批',status:'待审批'}] },
+    { id: 'a2', processId: 'p1', processName: '线索跟进流程', department: '销售部', submitter: 'Mika', submitTime: '2026-12-16 10:00', status: '已驳回', history:[{time:'2026-12-16 10:30'}], nodes: [] },
+    { id: 'a3', processId: 'p3', processName: '其他', department: '销售部', submitter: 'Other', submitTime: '2026-12-16 09:00', status: '已驳回', history:[{time:'2026-12-16 09:30'}], nodes: [] },
+  ];
+  const processes = [{ id:'p9', name:'补充流程', department:'研发部', status:'补充中', updatedAt:'2026-12-17 09:00' }];
+  const approverTodos = computeDashboardTodos({ approvals, processes, role: 'approver', userName: 'Boss' });
+  assert.ok(approverTodos.some(t => t.type === 'approval' && t.processId === 'p2'));
+  assert.ok(approverTodos.some(t => t.type === 'survey' && t.processId === 'p9'));
+  assert.ok(!approverTodos.some(t => t.type === 'rework'));
+
+  const submitterTodos = computeDashboardTodos({ approvals, processes, role: 'it', userName: 'Mika' });
+  assert.ok(submitterTodos.some(t => t.type === 'rework' && t.processId === 'p1'));
+  assert.ok(!submitterTodos.some(t => t.type === 'rework' && t.processId === 'p3'));
+});
+
+test('FR-P0-06 dashboard empty-state source remains consistent (no data => zero metrics/todos)', () => {
+  const metrics = computeDashboard([], { departments: [], positions: [] });
+  assert.equal(metrics.managed, 0);
+  assert.equal(metrics.completionRate, 0);
+  assert.equal(metrics.pending, 0);
+  assert.equal(metrics.effective, 0);
+  assert.deepEqual(metrics.departmentRows, []);
+  const todos = computeDashboardTodos({ approvals: [], processes: [], role: 'admin', userName: 'Admin' });
+  assert.deepEqual(todos, []);
 });
