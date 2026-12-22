@@ -5,16 +5,19 @@ import {
   canApprove,
   canCreateSurvey,
   canManageMaster,
+  canPublish,
   canSubmitForApproval,
   canSubmitSurvey,
   canViewProcessDetail,
   canViewProcessLedger,
   computeDashboard,
   createApprovalTicket,
+  ensureVersionRecords,
   emptyNode,
   emptySurvey,
   filterProcesses,
   isMasterEntryReferenced,
+  publishProcess,
   roleLabel,
   statusClass,
   surveyToProcess,
@@ -38,6 +41,7 @@ let filters = { ...loadFilters() };
 let role = window.localStorage.getItem('bgt.role') || 'it';
 let masterOpen = false;
 let approvalTab = 'pending';
+let selectedVersionId = '';
 let draft = loadDraft() || emptySurvey({ surveyor: role === 'it' ? 'Mika' : '' });
 let surveyErrors = { errors: {}, nodeErrors: (draft.nodes || []).map(() => ({})) };
 
@@ -64,6 +68,7 @@ function parseRoute() {
   const parts = pathPart.split('/').filter(Boolean);
   if (parts[0] === 'processes' && parts[1]) return { name: 'process-detail', processId: decodeURIComponent(parts[1]) };
   if (parts[0] === 'approvals') return { name: 'approvals' };
+  if (parts[0] === 'versions') return { name: 'versions', processId: parts[1] ? decodeURIComponent(parts[1]) : '' };
   if (['dashboard', 'processes', 'survey'].includes(parts[0])) return { name: parts[0] };
   return { name: 'dashboard' };
 }
@@ -228,16 +233,25 @@ function approvalsHtml() {
   const tabBtn = (key, label, count) => `<button class="btn small ${approvalTab===key?'primary':''}" data-approval-tab="${key}">${label} (${count})</button>`;
   const rows = list.length ? list.map((t) => {
     const cur = t.nodes?.[t.currentNodeIndex] || t.nodes?.find(n=>n.status==='待审批');
-    const actions = (approvalTab==='pending' && t.status==='审批中' && canApprove(role)) ? `
+    const process = state.processes.find(p=>p.id===t.processId);
+    const canPublishNow = t.status==='已通过' && process?.pendingPublishTicketId===t.id && canPublish(role);
+    let actions = '<span class="muted-note">-</span>';
+    if (approvalTab==='pending' && t.status==='审批中' && canApprove(role)) {
+      actions = `
       <input class="input" data-approval-comment="${t.id}" placeholder="审批意见（驳回必填）" style="min-width:180px">
       <button class="link" data-approval-action="通过" data-approval-id="${t.id}">通过</button>
-      <button class="link danger" data-approval-action="驳回" data-approval-id="${t.id}">驳回</button>` : '<span class="muted-note">-</span>';
+      <button class="link danger" data-approval-action="驳回" data-approval-id="${t.id}">驳回</button>`;
+    } else if (canPublishNow) {
+      actions = `<button class="btn small primary" data-publish-ticket="${t.id}">发布生效</button>`;
+    } else if (t.status==='已通过') {
+      actions = `<span class="badge b-ok">已通过${process?.status==='已生效'?'·已发布':''}</span>`;
+    }
     return `<tr>
       <td>${escapeHtml(t.processName)}<div class="muted-note">${escapeHtml(t.id)}</div></td>
       <td>${escapeHtml(t.department || '-')}</td>
       <td>${escapeHtml(t.submitter || '-')}</td>
       <td>${escapeHtml(t.submitTime || '-')}</td>
-      <td>${escapeHtml(cur?.name || '-')}</td>
+      <td>${escapeHtml(cur?.name || (t.status==='已通过'?'负责人确认发布':''))}</td>
       <td>${badge(t.status)}</td>
       <td>${escapeHtml(t.changeNote || '-')}</td>
       <td>${actions}</td>
@@ -260,7 +274,7 @@ function approvalsHtml() {
           </div>
         </div>
         <div class="panel-bd">
-          <div class="muted-note">审批链路：部门主管审批 → IT审批 → 负责人确认发布；驳回必须填写意见。</div>
+          <div class="muted-note">审批链路：部门主管审批 → IT审批 → 负责人确认发布；审批全部通过后由负责人/管理员发布生效；驳回必须填写意见。</div>
           <table>
             <thead><tr><th>流程</th><th>部门</th><th>提交人</th><th>提交时间</th><th>当前节点</th><th>状态</th><th>变更说明</th><th>操作</th></tr></thead>
             <tbody>${rows}</tbody>
@@ -555,6 +569,70 @@ function surveyHtml() {
     </section>`;
 }
 
+function versionsHtml(processId = '') {
+  const processes = (state.processes || []).map((p) => ({...p, versions: ensureVersionRecords(p)}));
+  const selected = processes.find((p) => p.id === processId) || processes[0];
+  const rows = processes.length ? processes.map((p) => {
+    const vcount = (p.versions||[]).length;
+    return `<tr>
+      <td><a href="#/versions/${encodeURIComponent(p.id)}">${escapeHtml(p.name)}</a></td>
+      <td>${escapeHtml(p.department || '-')}</td>
+      <td>${badge(p.status)}</td>
+      <td>${escapeHtml(p.currentVersion || '-')}</td>
+      <td>${vcount}</td>
+      <td>${escapeHtml((p.versions||[]).slice(-1)[0]?.publishedAt || '-')}</td>
+    </tr>`;
+  }).join('') : '<tr><td colspan="6" class="empty">暂无版本记录</td></tr>';
+
+  let detail = '<p class="empty">暂无版本记录</p>';
+  if (selected) {
+    const vrows = (selected.versions||[]).slice().reverse().map((v) => `<tr>
+      <td>${escapeHtml(v.version)}</td>
+      <td>${badge(v.status)}</td>
+      <td>${escapeHtml(v.publishedAt || '-')}</td>
+      <td>${escapeHtml(v.publisher || '-')}</td>
+      <td>${escapeHtml(v.changeNote || '-')}</td>
+      <td>${escapeHtml(v.approvalId || '-')}</td>
+      <td><button class="link" data-view-version="${escapeHtml(selected.id)}::${escapeHtml(v.id)}">查看</button></td>
+    </tr>`).join('') || '<tr><td colspan="7" class="empty">该流程暂无版本记录</td></tr>';
+    const viewVer = (selected.versions||[]).find(v=>v.id===selectedVersionId) || (selected.versions||[]).slice(-1)[0];
+    const snap = viewVer?.snapshot || {};
+    detail = `
+      <div class="panel" style="margin-top:12px">
+        <div class="panel-hd"><h2>版本记录 - ${escapeHtml(selected.name)}</h2><span class="muted-note">历史版本内容可查看但不可编辑</span></div>
+        <div class="panel-bd">
+          <table><thead><tr><th>版本号</th><th>状态</th><th>发布时间</th><th>发布人</th><th>变更说明</th><th>关联审批单</th><th>操作</th></tr></thead><tbody>${vrows}</tbody></table>
+          ${viewVer ? `<div class="detail-card" style="margin-top:12px">
+            <h3>版本详情 ${escapeHtml(viewVer.version)}</h3>
+            <div class="kv"><span>版本号</span><b>${escapeHtml(viewVer.version)}</b></div>
+            <div class="kv"><span>状态</span><b>${escapeHtml(viewVer.status)}</b></div>
+            <div class="kv"><span>发布时间</span><b>${escapeHtml(viewVer.publishedAt || '-')}</b></div>
+            <div class="kv"><span>发布人</span><b>${escapeHtml(viewVer.publisher || '-')}</b></div>
+            <div class="kv"><span>关联审批单</span><b>${escapeHtml(viewVer.approvalId || '-')}</b></div>
+            <div class="kv"><span>变更说明</span><b>${escapeHtml(viewVer.changeNote || '-')}</b></div>
+            <div class="block-text"><strong>流程目标（快照）</strong>${escapeHtml(snap.goal || '-')}</div>
+            <div class="block-text"><strong>痛点（快照）</strong>${escapeHtml(snap.painPoints || '-')}</div>
+            <div class="block-text"><strong>节点快照</strong>${(snap.nodes||[]).length?`<ul class="node-list">${(snap.nodes||[]).map(n=>`<li><b>${escapeHtml(n.name||'-')}</b> · ${escapeHtml(n.roleName||'-')}</li>`).join('')}</ul>`:'-'}</div>
+          </div>` : ''}
+        </div>
+      </div>`;
+  }
+
+  return `
+    <section class="page">
+      <div class="page-head">
+        <div><h1>版本记录</h1><p class="sub">按流程查看版本列表与版本详情；审批全部通过后发布生效；旧生效版本自动归档。</p></div>
+      </div>
+      <div class="panel">
+        <div class="panel-hd"><h2>流程版本列表</h2></div>
+        <div class="panel-bd">
+          <table><thead><tr><th>流程</th><th>部门</th><th>当前状态</th><th>当前版本</th><th>版本数</th><th>最近发布时间</th></tr></thead><tbody>${rows}</tbody></table>
+        </div>
+      </div>
+      ${detail}
+    </section>`;
+}
+
 function render() {
   const route = parseRoute();
   document.querySelectorAll('[data-nav]').forEach((link) => {
@@ -580,6 +658,7 @@ function render() {
   app.innerHTML = route.name === 'dashboard' ? dashboardHtml()
     : route.name === 'survey' ? surveyHtml()
     : route.name === 'approvals' ? approvalsHtml()
+    : route.name === 'versions' ? versionsHtml(route.processId || '')
     : processesHtml();
   if (route.name === 'processes') refreshTable();
   drawer.hidden = true;
@@ -690,6 +769,35 @@ app.addEventListener('click', (event) => {
     render();
     return;
   }
+  if (target.dataset.viewVersion) {
+    const [pid, vid] = target.dataset.viewVersion.split('::');
+    selectedVersionId = vid;
+    setRoute(`versions/${encodeURIComponent(pid)}`);
+    return;
+  }
+  if (target.dataset.publishTicket) {
+    const id = target.dataset.publishTicket;
+    const ticket = (state.approvals || []).find((t) => t.id === id);
+    if (!ticket) { showToast('审批单不存在', true); return; }
+    if (!canPublish(role)) { showToast('无权限发布', true); return; }
+    const process = state.processes.find((p) => p.id === ticket.processId);
+    if (!process) { showToast('流程不存在或已被删除', true); return; }
+    if (process.pendingPublishTicketId !== ticket.id || ticket.status !== '已通过') { showToast('状态已变更，请刷新后重试', true); render(); return; }
+    const now = new Date().toISOString().slice(0, 16).replace('T', ' ');
+    const res = publishProcess(process, ticket, actorName(), now);
+    if (!res.ok) { showToast(res.error, true); return; }
+    // mark ticket published
+    ticket.publishedAt = res.version.publishedAt;
+    ticket.publishedVersion = res.version.version;
+    process.pendingPublishTicketId = '';
+    process.latestApprovalId = ticket.id;
+    saveApprovals(state.approvals);
+    saveState(state);
+    selectedVersionId = res.version.id;
+    showToast(`已发布 ${res.version.version}`);
+    setRoute(`versions/${encodeURIComponent(process.id)}`);
+    return;
+  }
   if (target.dataset.approvalAction) {
     const id = target.dataset.approvalId;
     const action = target.dataset.approvalAction;
@@ -701,14 +809,22 @@ app.addEventListener('click', (event) => {
     state.approvals = (state.approvals || []).map((t) => t.id === id ? res.ticket : t);
     const process = state.processes.find((p) => p.id === res.ticket.processId);
     if (process) {
-      process.status = res.ticket.status === '已驳回' ? '已驳回' : (res.ticket.status === '已通过' ? '已生效' : '审批中');
+      if (res.ticket.status === '已驳回') {
+        process.status = '已驳回';
+        process.lastRejectReason = comment || '';
+      } else if (res.ticket.status === '已通过') {
+        process.status = '审批中'; // 审批通过待发布
+        process.pendingPublishTicketId = res.ticket.id;
+        process.lastRejectReason = '';
+      } else {
+        process.status = '审批中';
+      }
       process.updatedAt = (res.ticket.history?.slice(-1)[0]?.time || process.updatedAt);
-      process.lastRejectReason = res.ticket.status === '已驳回' ? (comment || '') : (process.lastRejectReason || '');
     }
     saveApprovals(state.approvals);
     saveState(state);
     render();
-    showToast(action === '通过' ? '审批已通过' : '已驳回，提交人可修改后重提');
+    showToast(action === '通过' ? (res.ticket.status === '已通过' ? '审批全部通过，可发布生效' : '审批已通过') : '已驳回，提交人可修改后重提');
     return;
   }
   if (target.dataset.cardFilter) {

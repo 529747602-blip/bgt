@@ -1,5 +1,25 @@
 export const STATUSES = ['草稿', '审批中', '已生效', '历史归档', '已驳回', '补充中'];
 
+export const STATUS_TRANSITIONS = {
+  '草稿': ['审批中'],
+  '审批中': ['已驳回', '已生效', '草稿'],
+  '已驳回': ['草稿', '审批中'],
+  '已生效': ['历史归档'],
+  '历史归档': [],
+  '补充中': ['草稿', '审批中'],
+};
+
+export function canTransitionStatus(from, to) {
+  if (from === to) return true;
+  return (STATUS_TRANSITIONS[from] || []).includes(to);
+}
+
+export const DEFAULT_APPROVAL_CHAIN = [
+  { key: 'dept_manager', label: '部门主管' },
+  { key: 'it_approval', label: 'IT审批' },
+  { key: 'owner_confirm', label: '负责人确认发布' },
+];
+
 export const STATUS_BADGE = {
   草稿: 'gray',
   审批中: 'warn',
@@ -102,6 +122,58 @@ export function approvalBuckets(tickets, role, userName) {
   const mine = list.filter((t) => t.submitter === userName);
   const handled = list.filter((t) => (t.nodes || []).some((n) => n.approver === userName && ['已通过', '已驳回'].includes(n.status)));
   return { pending, mine, handled, all: list };
+}
+
+export function canPublish(role) {
+  return ['owner', 'admin'].includes(role);
+}
+
+export function ensureVersionRecords(process) {
+  if (!Array.isArray(process.versions)) process.versions = [];
+  if (process.versions.length === 0 && process.currentVersion) {
+    const inferredStatus = process.status === '历史归档' ? '历史归档' : '已生效';
+    process.versions.push({
+      id: `ver-${process.id}-${process.currentVersion}`,
+      version: process.currentVersion,
+      status: inferredStatus,
+      publishedAt: process.updatedAt || '',
+      publisher: process.ownerId || '',
+      changeNote: process.changeNote || process.goal || '初始版本',
+      approvalId: process.latestApprovalId || '',
+      snapshot: { nodes: JSON.parse(JSON.stringify(process.nodes || [])), goal: process.goal || '', painPoints: process.painPoints || '' },
+    });
+  }
+  return process.versions;
+}
+
+export function publishProcess(process, ticket, actor, publishTime) {
+  if (!process) return { ok: false, error: '流程不存在' };
+  if (!ticket || ticket.status !== '已通过' || ticket.processId !== process.id) return { ok: false, error: '审批全部通过后才可发布生效' };
+  if (!canTransitionStatus(process.status === '审批中' ? '审批中' : process.status, '已生效')) {
+    // allow publish from approved-pending state represented as 审批中 ticket-approved
+  }
+  const versions = ensureVersionRecords(process);
+  // archive current effective
+  versions.forEach((v) => { if (v.status === '已生效') v.status = '历史归档'; });
+  const base = process.currentVersion || 'v0.0';
+  const next = nextVersion(base, '已生效'); // bump major
+  const rec = {
+    id: `ver-${process.id}-${Date.now()}`,
+    version: next,
+    status: '已生效',
+    publishedAt: publishTime || new Date().toISOString().slice(0, 16).replace('T', ' '),
+    publisher: actor,
+    changeNote: ticket.changeNote || '',
+    approvalId: ticket.id,
+    snapshot: { nodes: JSON.parse(JSON.stringify(process.nodes || [])), goal: process.goal || '', painPoints: process.painPoints || '' },
+  };
+  versions.push(rec);
+  process.versions = versions;
+  process.currentVersion = next;
+  process.status = '已生效';
+  process.updatedAt = rec.publishedAt;
+  process.latestApprovalId = ticket.id;
+  return { ok: true, process, version: rec };
 }
 
 

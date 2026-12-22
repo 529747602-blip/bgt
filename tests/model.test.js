@@ -8,11 +8,15 @@ import {
   createApprovalTicket,
   applyApprovalAction,
   approvalBuckets,
+  canPublish,
+  canTransitionStatus,
   emptySurvey,
+  ensureVersionRecords,
   filterProcesses,
   isMasterEntryReferenced,
   isValidVersion,
   nextVersion,
+  publishProcess,
   surveyToProcess,
   validateMasterEntry,
   validateSurvey,
@@ -156,4 +160,43 @@ test('FR-P0-04 approval ticket chain, reject requires comment, no duplicate afte
   const buckets = approvalBuckets([rej.ticket, { ...t, submitter:'其他人', status:'审批中' }], 'approver', 'Mika');
   assert.equal(buckets.pending.length, 1);
   assert.equal(buckets.mine.length, 1);
+});
+
+test('FR-P0-05 状态机非法流转被拒绝', () => {
+  assert.equal(canTransitionStatus('草稿', '审批中'), true);
+  assert.equal(canTransitionStatus('审批中', '已生效'), true);
+  assert.equal(canTransitionStatus('已驳回', '草稿'), true);
+  assert.equal(canTransitionStatus('草稿', '已生效'), false);
+  assert.equal(canTransitionStatus('历史归档', '已生效'), false);
+});
+
+test('FR-P0-05 审批通过后发布生成版本并归档旧生效版本', () => {
+  const process = { id: 'p1', name: '线索跟进流程', status: '已生效', currentVersion: 'v2.0', ownerId: 'own-li', goal: 'g', painPoints: 'p', nodes: [{ name: 'n1' }], updatedAt: '2026-12-15 16:30' };
+  ensureVersionRecords(process);
+  const ticket = { id: 'ap-1', processId: 'p1', status: '已通过', changeNote: '补充节点', submitter: 'Mika' };
+  assert.equal(canPublish('owner'), true);
+  assert.equal(canPublish('viewer'), false);
+  const res = publishProcess(process, ticket, '负责人', '2026-12-22 10:00');
+  assert.equal(res.ok, true);
+  assert.equal(process.status, '已生效');
+  assert.equal(process.currentVersion, 'v3.0');
+  const versions = process.versions;
+  assert.equal(versions.filter(v => v.status === '已生效').length, 1);
+  assert.equal(versions.some(v => v.version === 'v2.0' && v.status === '历史归档'), true);
+  const latest = versions.find(v => v.status === '已生效');
+  assert.equal(latest.changeNote, '补充节点');
+  assert.equal(latest.approvalId, 'ap-1');
+  assert.equal(latest.publisher, '负责人');
+  assert.equal(latest.publishedAt, '2026-12-22 10:00');
+});
+
+test('FR-P0-05 未通过审批不可发布且记录不可覆盖', () => {
+  const process = { id: 'p2', name: '费用报销', status: '审批中', currentVersion: 'v1.0', nodes: [] };
+  ensureVersionRecords(process);
+  const bad = publishProcess(process, { id: 'ap-x', processId: 'p2', status: '审批中' }, '负责人', '2026-12-22 10:00');
+  assert.equal(bad.ok, false);
+  const before = JSON.stringify(process.versions);
+  const bad2 = publishProcess(process, { id: 'ap-y', processId: 'p1', status: '已通过' }, '负责人', '2026-12-22 10:00');
+  assert.equal(bad2.ok, false);
+  assert.equal(JSON.stringify(process.versions), before);
 });
