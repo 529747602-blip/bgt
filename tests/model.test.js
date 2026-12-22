@@ -5,6 +5,9 @@ import {
   canViewProcessDetail,
   canViewProcessLedger,
   computeDashboard,
+  createApprovalTicket,
+  applyApprovalAction,
+  approvalBuckets,
   emptySurvey,
   filterProcesses,
   isMasterEntryReferenced,
@@ -129,4 +132,28 @@ test('FR-P0-03 detail view permission: known roles can view, unknown role denied
   assert.equal(canViewProcessDetail('admin'), true);
   assert.equal(canViewProcessDetail('guest'), false);
   assert.equal(canViewProcessDetail(''), false);
+});
+
+test('FR-P0-04 approval ticket chain, reject requires comment, no duplicate after handled', () => {
+  const process = { id: 'p1', name: '流程A', department: '财务部', ownerId: 'o1' };
+  const t = createApprovalTicket(process, 'Mika', '补充节点');
+  assert.equal(t.status, '审批中');
+  assert.equal(t.nodes.length, 3);
+  assert.equal(t.nodes[0].status, '待审批');
+  assert.equal(t.submitter, 'Mika');
+  const bad = applyApprovalAction(t, '驳回', '审批人', '');
+  assert.equal(bad.ok, false);
+  const ok = applyApprovalAction(t, '通过', '审批人A', '同意');
+  assert.equal(ok.ok, true);
+  assert.equal(ok.ticket.currentNodeIndex, 1);
+  const dup = applyApprovalAction(ok.ticket, '通过', '审批人A', '重复');
+  assert.equal(dup.ok, true);
+  const rej = applyApprovalAction(dup.ticket, '驳回', '审批人B', '信息缺失');
+  assert.equal(rej.ok, true);
+  assert.equal(rej.ticket.status, '已驳回');
+  const after = applyApprovalAction(rej.ticket, '通过', '审批人C', 'x');
+  assert.equal(after.ok, false);
+  const buckets = approvalBuckets([rej.ticket, { ...t, submitter:'其他人', status:'审批中' }], 'approver', 'Mika');
+  assert.equal(buckets.pending.length, 1);
+  assert.equal(buckets.mine.length, 1);
 });

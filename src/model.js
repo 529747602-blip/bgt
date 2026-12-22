@@ -38,6 +38,73 @@ export function canViewProcessDetail(role) {
   return canViewProcessLedger(role);
 }
 
+export const APPROVAL_NODES = ['部门主管审批', 'IT审批', '负责人确认发布'];
+
+export function canApprove(role) {
+  return ['approver', 'admin', 'owner'].includes(role);
+}
+
+export function canSubmitForApproval(role) {
+  return canCreateSurvey(role);
+}
+
+export function createApprovalTicket(process, actor, changeNote = '') {
+  const now = new Date().toISOString().slice(0, 16).replace('T', ' ');
+  return {
+    id: `ap-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+    processId: process.id,
+    processName: process.name,
+    department: process.department || '',
+    ownerId: process.ownerId || '',
+    submitter: actor,
+    submitTime: now,
+    changeNote: String(changeNote || '').trim(),
+    status: '审批中',
+    currentNodeIndex: 0,
+    nodes: APPROVAL_NODES.map((name, i) => ({ name, status: i === 0 ? '待审批' : '未开始', approver: '', time: '', comment: '' })),
+    history: [{ action: '提交审批', actor, time: now, comment: String(changeNote || '').trim() || '提交审批' }],
+  };
+}
+
+export function applyApprovalAction(ticket, action, actor, comment = '') {
+  if (!ticket || ticket.status !== '审批中') return { ok: false, error: '审批单当前不可处理' };
+  const idx = ticket.currentNodeIndex ?? 0;
+  const node = (ticket.nodes || [])[idx];
+  if (!node || node.status !== '待审批') return { ok: false, error: '当前无待审批节点' };
+  if (action === '驳回' && !String(comment).trim()) return { ok: false, error: '驳回必须填写意见' };
+  if (action !== '通过' && action !== '驳回') return { ok: false, error: '非法操作' };
+  const now = new Date().toISOString().slice(0, 16).replace('T', ' ');
+  const next = JSON.parse(JSON.stringify(ticket));
+  const cur = next.nodes[idx];
+  cur.status = action === '通过' ? '已通过' : '已驳回';
+  cur.approver = actor;
+  cur.time = now;
+  cur.comment = String(comment || '').trim() || (action === '通过' ? '同意' : '');
+  next.history = Array.isArray(next.history) ? next.history : [];
+  next.history.push({ action, actor, time: now, comment: cur.comment });
+  if (action === '驳回') {
+    next.status = '已驳回';
+    next.currentNodeIndex = idx;
+  } else if (idx >= next.nodes.length - 1) {
+    next.status = '已通过';
+    next.currentNodeIndex = idx;
+  } else {
+    next.currentNodeIndex = idx + 1;
+    next.nodes[next.currentNodeIndex].status = '待审批';
+    next.status = '审批中';
+  }
+  return { ok: true, ticket: next };
+}
+
+export function approvalBuckets(tickets, role, userName) {
+  const list = (tickets || []).slice().sort((a, b) => String(b.submitTime || '').localeCompare(String(a.submitTime || '')));
+  const pending = list.filter((t) => t.status === '审批中' && canApprove(role));
+  const mine = list.filter((t) => t.submitter === userName);
+  const handled = list.filter((t) => (t.nodes || []).some((n) => n.approver === userName && ['已通过', '已驳回'].includes(n.status)));
+  return { pending, mine, handled, all: list };
+}
+
+
 export function todayIso() {
   const d = new Date();
   const pad = (n) => String(n).padStart(2, '0');

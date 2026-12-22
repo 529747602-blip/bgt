@@ -1,11 +1,16 @@
 import {
   STATUSES,
+  approvalBuckets,
+  applyApprovalAction,
+  canApprove,
   canCreateSurvey,
   canManageMaster,
+  canSubmitForApproval,
   canSubmitSurvey,
   canViewProcessDetail,
   canViewProcessLedger,
   computeDashboard,
+  createApprovalTicket,
   emptyNode,
   emptySurvey,
   filterProcesses,
@@ -17,7 +22,7 @@ import {
   validateMasterEntry,
   validateSurvey,
 } from './model.js';
-import { loadFilters, loadState, saveFilters, saveState } from './storage.js';
+import { loadApprovals, loadFilters, loadState, saveApprovals, saveFilters, saveState } from './storage.js';
 
 const app = document.getElementById('app');
 const drawer = document.getElementById('detailDrawer');
@@ -28,9 +33,11 @@ const rolePermTag = document.getElementById('rolePermTag');
 const toast = document.getElementById('toast');
 
 const state = loadState();
+state.approvals = Array.isArray(state.approvals) ? state.approvals : loadApprovals();
 let filters = { ...loadFilters() };
 let role = window.localStorage.getItem('bgt.role') || 'it';
 let masterOpen = false;
+let approvalTab = 'pending';
 let draft = loadDraft() || emptySurvey({ surveyor: role === 'it' ? 'Mika' : '' });
 let surveyErrors = { errors: {}, nodeErrors: (draft.nodes || []).map(() => ({})) };
 
@@ -56,6 +63,7 @@ function parseRoute() {
   const [pathPart] = raw.split('?');
   const parts = pathPart.split('/').filter(Boolean);
   if (parts[0] === 'processes' && parts[1]) return { name: 'process-detail', processId: decodeURIComponent(parts[1]) };
+  if (parts[0] === 'approvals') return { name: 'approvals' };
   if (['dashboard', 'processes', 'survey'].includes(parts[0])) return { name: parts[0] };
   return { name: 'dashboard' };
 }
@@ -165,6 +173,12 @@ function focusFirstError(result) {
   el?.scrollIntoView({ block: 'center' });
 }
 
+function actorName() {
+  if (role === 'it') return draft.surveyor || 'IT调研员';
+  if (role === 'owner') return (state.owners.find((o)=>o.id===draft.ownerId)?.name) || '流程负责人';
+  return roleLabel(role);
+}
+
 function saveDraftRecord(status) {
   syncDraftFromForm();
   const result = status === '审批中' ? canSubmitSurvey(draft, state, state.processes) : validateSurvey(draft, state, state.processes);
@@ -175,17 +189,31 @@ function saveDraftRecord(status) {
     focusFirstError(result);
     return;
   }
+  if (status === '审批中' && !canSubmitForApproval(role)) {
+    showToast('当前角色无权提交审批', true);
+    return;
+  }
   const existing = state.processes.find((p) => p.id === draft.id);
   const record = surveyToProcess({ ...draft, status }, existing);
   draft.id = record.id;
   draft.status = record.status;
   const idx = state.processes.findIndex((p) => p.id === record.id);
   if (idx >= 0) state.processes[idx] = record; else state.processes.unshift(record);
+  if (status === '审批中') {
+    const changeNote = window.prompt('请输入变更说明（提交审批必填）', record.goal || '') || '';
+    if (!String(changeNote).trim()) {
+      showToast('提交审批需填写变更说明', true);
+      return;
+    }
+    const ticket = createApprovalTicket(record, actorName(), changeNote);
+    state.approvals = [ticket, ...(state.approvals || []).filter((t) => !(t.processId === record.id && t.status === '审批中'))];
+    saveApprovals(state.approvals);
+  }
   saveState(state);
   persistDraft();
   resetSurveyErrors();
   render();
-  showToast(status === '审批中' ? '已提交审批（本地示意），流程状态为审批中' : '已保存草稿，可继续编辑');
+  showToast(status === '审批中' ? '已提交审批，已生成审批单' : '已保存草稿，可继续编辑');
 }
 
 function clearFilters() {
@@ -193,8 +221,58 @@ function clearFilters() {
   saveFilters(filters);
 }
 
+function approvalsHtml() {
+  const user = actorName();
+  const buckets = approvalBuckets(state.approvals, role, user);
+  const list = approvalTab === 'mine' ? buckets.mine : approvalTab === 'handled' ? buckets.handled : buckets.pending;
+  const tabBtn = (key, label, count) => `<button class="btn small ${approvalTab===key?'primary':''}" data-approval-tab="${key}">${label} (${count})</button>`;
+  const rows = list.length ? list.map((t) => {
+    const cur = t.nodes?.[t.currentNodeIndex] || t.nodes?.find(n=>n.status==='待审批');
+    const actions = (approvalTab==='pending' && t.status==='审批中' && canApprove(role)) ? `
+      <input class="input" data-approval-comment="${t.id}" placeholder="审批意见（驳回必填）" style="min-width:180px">
+      <button class="link" data-approval-action="通过" data-approval-id="${t.id}">通过</button>
+      <button class="link danger" data-approval-action="驳回" data-approval-id="${t.id}">驳回</button>` : '<span class="muted-note">-</span>';
+    return `<tr>
+      <td>${escapeHtml(t.processName)}<div class="muted-note">${escapeHtml(t.id)}</div></td>
+      <td>${escapeHtml(t.department || '-')}</td>
+      <td>${escapeHtml(t.submitter || '-')}</td>
+      <td>${escapeHtml(t.submitTime || '-')}</td>
+      <td>${escapeHtml(cur?.name || '-')}</td>
+      <td>${badge(t.status)}</td>
+      <td>${escapeHtml(t.changeNote || '-')}</td>
+      <td>${actions}</td>
+    </tr>`;
+  }).join('') : `<tr><td colspan="8" class="empty">暂无数据</td></tr>`;
+  const pendingCount = buckets.pending.length;
+  return `
+    <section class="page">
+      <div class="page-head">
+        <div><h1>审批中心</h1><p class="sub">待我审批 / 我发起的 / 已处理（与看板待审批口径一致）</p></div>
+        <span class="badge b-warn">待办 ${pendingCount}</span>
+      </div>
+      <div class="panel">
+        <div class="panel-hd">
+          <h2>审批列表</h2>
+          <div class="head-actions">
+            ${tabBtn('pending','待我审批',buckets.pending.length)}
+            ${tabBtn('mine','我发起的',buckets.mine.length)}
+            ${tabBtn('handled','已处理',buckets.handled.length)}
+          </div>
+        </div>
+        <div class="panel-bd">
+          <div class="muted-note">审批链路：部门主管审批 → IT审批 → 负责人确认发布；驳回必须填写意见。</div>
+          <table>
+            <thead><tr><th>流程</th><th>部门</th><th>提交人</th><th>提交时间</th><th>当前节点</th><th>状态</th><th>变更说明</th><th>操作</th></tr></thead>
+            <tbody>${rows}</tbody>
+          </table>
+        </div>
+      </div>
+    </section>`;
+}
+
 function dashboardHtml() {
   const metrics = computeDashboard(state.processes, state);
+  const pendingCount = (state.approvals || []).filter(t=>t.status==='审批中').length;
   return `
     <section class="page">
       <div class="page-head">
@@ -204,7 +282,7 @@ function dashboardHtml() {
       <div class="cards">
         <button class="card clickable" data-card-filter="all"><span class="label">已纳管岗位流程</span><span class="value">${metrics.managed}</span><span class="meta">台账全量流程数</span></button>
         <button class="card clickable" data-card-filter="surveyed"><span class="label">调研完成率</span><span class="value">${metrics.completionRate}%</span><span class="meta">不含草稿/补充中</span></button>
-        <button class="card clickable" data-card-filter="审批中"><span class="label">待审批流程</span><span class="value">${metrics.pending}</span><span class="meta">状态口径：审批中</span></button>
+        <button class="card clickable" data-goto-approvals><span class="label">待审批流程</span><span class="value">${pendingCount}</span><span class="meta">审批中心待办口径</span></button>
         <button class="card clickable" data-card-filter="已生效"><span class="label">已生效流程</span><span class="value">${metrics.effective}</span><span class="meta">当前正式版本</span></button>
       </div>
       <div class="panel">
@@ -499,7 +577,10 @@ function render() {
     drawer.hidden = true;
     return;
   }
-  app.innerHTML = route.name === 'dashboard' ? dashboardHtml() : route.name === 'survey' ? surveyHtml() : processesHtml();
+  app.innerHTML = route.name === 'dashboard' ? dashboardHtml()
+    : route.name === 'survey' ? surveyHtml()
+    : route.name === 'approvals' ? approvalsHtml()
+    : processesHtml();
   if (route.name === 'processes') refreshTable();
   drawer.hidden = true;
 }
@@ -598,6 +679,36 @@ app.addEventListener('click', (event) => {
     clearFilters();
     if (currentRoute() === 'processes') render();
     else setRoute('processes');
+    return;
+  }
+  if (target.dataset.gotoApprovals !== undefined) {
+    setRoute('approvals');
+    return;
+  }
+  if (target.dataset.approvalTab) {
+    approvalTab = target.dataset.approvalTab;
+    render();
+    return;
+  }
+  if (target.dataset.approvalAction) {
+    const id = target.dataset.approvalId;
+    const action = target.dataset.approvalAction;
+    const comment = document.querySelector(`[data-approval-comment="${CSS.escape(id)}"]`)?.value || '';
+    const ticket = (state.approvals || []).find((t) => t.id === id);
+    if (!canApprove(role)) { showToast('当前角色无权审批', true); return; }
+    const res = applyApprovalAction(ticket, action, actorName(), comment);
+    if (!res.ok) { showToast(res.error, true); return; }
+    state.approvals = (state.approvals || []).map((t) => t.id === id ? res.ticket : t);
+    const process = state.processes.find((p) => p.id === res.ticket.processId);
+    if (process) {
+      process.status = res.ticket.status === '已驳回' ? '已驳回' : (res.ticket.status === '已通过' ? '已生效' : '审批中');
+      process.updatedAt = (res.ticket.history?.slice(-1)[0]?.time || process.updatedAt);
+      process.lastRejectReason = res.ticket.status === '已驳回' ? (comment || '') : (process.lastRejectReason || '');
+    }
+    saveApprovals(state.approvals);
+    saveState(state);
+    render();
+    showToast(action === '通过' ? '审批已通过' : '已驳回，提交人可修改后重提');
     return;
   }
   if (target.dataset.cardFilter) {

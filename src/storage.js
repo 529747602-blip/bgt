@@ -1,5 +1,6 @@
 const STORAGE_KEY = 'bgt.ledger.state.v1';
 const FILTER_KEY = 'bgt.ledger.filters.v1';
+const APPROVAL_KEY = 'bgt.approvals.v1';
 
 function seedState() {
   const departments = [
@@ -101,8 +102,23 @@ export function saveFilters(filters) {
   window.localStorage.setItem(FILTER_KEY, JSON.stringify(filters));
 }
 
+export function loadApprovals() {
+  try {
+    const raw = window.localStorage.getItem(APPROVAL_KEY);
+    const parsed = raw ? JSON.parse(raw) : null;
+    return Array.isArray(parsed) ? parsed : [];
+  } catch {
+    return [];
+  }
+}
+
+export function saveApprovals(list) {
+  window.localStorage.setItem(APPROVAL_KEY, JSON.stringify(list || []));
+}
+
 export function resetState() {
   window.localStorage.removeItem(STORAGE_KEY);
   window.localStorage.removeItem(FILTER_KEY);
+  window.localStorage.removeItem(APPROVAL_KEY);
   return loadState();
 }
