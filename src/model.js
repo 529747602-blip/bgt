@@ -30,6 +30,14 @@ export function canCreateSurvey(role) {
   return role === 'it' || role === 'owner' || role === 'admin';
 }
 
+export function canViewProcessLedger(role) {
+  return ['it', 'owner', 'approver', 'po', 'viewer', 'admin'].includes(role);
+}
+
+export function canViewProcessDetail(role) {
+  return canViewProcessLedger(role);
+}
+
 export function todayIso() {
   const d = new Date();
   const pad = (n) => String(n).padStart(2, '0');

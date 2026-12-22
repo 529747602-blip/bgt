@@ -3,6 +3,8 @@ import {
   canCreateSurvey,
   canManageMaster,
   canSubmitSurvey,
+  canViewProcessDetail,
+  canViewProcessLedger,
   computeDashboard,
   emptyNode,
   emptySurvey,
@@ -49,13 +51,25 @@ function showToast(message, isError = false) {
   showToast.timer = window.setTimeout(() => { toast.hidden = true; }, 2600);
 }
 
+function parseRoute() {
+  const raw = window.location.hash.replace(/^#\/?/, '');
+  const [pathPart] = raw.split('?');
+  const parts = pathPart.split('/').filter(Boolean);
+  if (parts[0] === 'processes' && parts[1]) return { name: 'process-detail', processId: decodeURIComponent(parts[1]) };
+  if (['dashboard', 'processes', 'survey'].includes(parts[0])) return { name: parts[0] };
+  return { name: 'dashboard' };
+}
+
 function currentRoute() {
-  const route = window.location.hash.replace(/^#\/?/, '').split('?')[0];
-  return ['dashboard', 'processes', 'survey'].includes(route) ? route : 'dashboard';
+  return parseRoute().name;
 }
 
 function setRoute(route) {
   window.location.hash = `#/${route}`;
+}
+
+function setProcessDetailRoute(id) {
+  window.location.hash = `#/processes/${encodeURIComponent(id)}`;
 }
 
 function updateRoleUi() {
@@ -315,6 +329,92 @@ function nodeFieldError(index, name) {
   return e ? `<div class="field-error">${escapeHtml(e)}</div>` : '';
 }
 
+function processDetailHtml(processId) {
+  if (!canViewProcessDetail(role)) {
+    return `
+      <section class="page">
+        <div class="page-head"><div><h1>流程详情</h1><p class="sub">FR-P0-03</p></div><button class="btn" data-back-ledger>返回流程台账</button></div>
+        <div class="panel"><div class="panel-bd empty-state"><div class="empty-icon">!</div><p>无权限访问/操作，请联系管理员</p><button class="btn" data-back-ledger>返回流程台账</button></div></div>
+      </section>`;
+  }
+  const process = toProcessView(state.processes.find((item) => item.id === processId), state);
+  if (!process) {
+    return `
+      <section class="page">
+        <div class="page-head"><div><h1>流程详情</h1><p class="sub">FR-P0-03</p></div><button class="btn" data-back-ledger>返回流程台账</button></div>
+        <div class="panel"><div class="panel-bd empty-state"><div class="empty-icon">?</div><p>数据不存在或已被删除</p><button class="btn primary" data-back-ledger>返回流程台账</button></div></div>
+      </section>`;
+  }
+  const nodes = Array.isArray(process.nodes) ? process.nodes : [];
+  return `
+    <section class="page">
+      <div class="page-head">
+        <div>
+          <div class="breadcrumb"><button class="link" data-back-ledger>流程管理</button><span>/</span><span>流程详情</span></div>
+          <h1>${escapeHtml(process.name)} <span class="sub">· ${escapeHtml(process.currentVersion || 'v0.1')}（${escapeHtml(process.status)}）</span></h1>
+          <p class="sub">只读查看态：详情内容与调研录入/发布版本数据一致，不可直接修改节点。</p>
+        </div>
+        <div class="head-actions"><span class="badge b-gray">只读</span><button class="btn" data-back-ledger>返回台账</button></div>
+      </div>
+
+      <div class="panel">
+        <div class="panel-hd"><h2>基础信息</h2>${badge(process.status)}</div>
+        <div class="panel-bd">
+          <div class="detail-grid">
+            <div><span class="k">流程名称</span><div>${escapeHtml(process.name)}</div></div>
+            <div><span class="k">所属岗位/部门</span><div>${escapeHtml(process.department)} / ${escapeHtml(process.positionName)}</div></div>
+            <div><span class="k">流程负责人</span><div>${escapeHtml(process.ownerName)}</div></div>
+            <div><span class="k">调研人（IT 调研员）</span><div>${escapeHtml(process.surveyor || '—')}</div></div>
+            <div><span class="k">当前版本号</span><div>${escapeHtml(process.currentVersion || '—')}</div></div>
+            <div><span class="k">状态</span><div>${badge(process.status)}</div></div>
+            <div><span class="k">最近更新</span><div>${escapeHtml(process.updatedAt || '—')}</div></div>
+            <div><span class="k">节点数</span><div>${nodes.length}</div></div>
+          </div>
+          <h3 class="section-title">流程目标</h3>
+          <p class="goal">${escapeHtml(process.goal || '—')}</p>
+        </div>
+      </div>
+
+      <div class="panel">
+        <div class="panel-hd"><h2>节点序列可视化</h2><span class="badge b-info">${nodes.length} 个节点</span></div>
+        <div class="panel-bd">
+          ${nodes.length ? `
+            <div class="node-seq" aria-label="节点序列">
+              ${nodes.map((node, index) => `
+                <div class="node-seq-item">
+                  <div class="node-seq-index">${index + 1}</div>
+                  <div class="node-seq-name">${escapeHtml(node.name || '未命名节点')}</div>
+                  <div class="node-seq-role">${escapeHtml(node.role || '—')}</div>
+                </div>
+                ${index < nodes.length - 1 ? '<div class="node-seq-arrow" aria-hidden="true">→</div>' : ''}
+              `).join('')}
+            </div>` : `<div class="empty-state inline"><p>暂无节点数据</p></div>`}
+        </div>
+      </div>
+
+      <div class="panel">
+        <div class="panel-hd"><h2>节点明细表</h2><span class="muted-note">字段口径与调研录入一致（只读）</span></div>
+        <div class="panel-bd">
+          <table class="node-table">
+            <thead><tr><th>序号</th><th>节点名称</th><th>负责角色</th><th>输入</th><th>输出物</th><th>SLA/耗时</th><th>系统/工具</th></tr></thead>
+            <tbody>
+              ${nodes.length ? nodes.map((node, index) => `
+                <tr>
+                  <td>${index + 1}</td>
+                  <td>${escapeHtml(node.name || '—')}</td>
+                  <td>${escapeHtml(node.role || '—')}</td>
+                  <td>${escapeHtml(node.input || '—')}</td>
+                  <td>${escapeHtml(node.output || '—')}</td>
+                  <td>${escapeHtml(node.sla || '—')}</td>
+                  <td>${escapeHtml(node.system || '—')}</td>
+                </tr>`).join('') : `<tr><td colspan="7" class="empty"><p>暂无节点明细</p></td></tr>`}
+            </tbody>
+          </table>
+        </div>
+      </div>
+    </section>`;
+}
+
 function surveyHtml() {
   const deptOptions = state.departments.map((d) => ({ name: d.name }));
   const positions = state.positions.filter((p) => !draft.department || p.department === draft.department);
@@ -378,41 +478,45 @@ function surveyHtml() {
 }
 
 function render() {
+  const route = parseRoute();
   document.querySelectorAll('[data-nav]').forEach((link) => {
-    link.classList.toggle('active', link.dataset.nav === currentRoute());
+    link.classList.toggle('active', link.dataset.nav === (route.name === 'process-detail' ? 'processes' : route.name));
   });
   updateRoleUi();
-  const route = currentRoute();
-  app.innerHTML = route === 'dashboard' ? dashboardHtml() : route === 'survey' ? surveyHtml() : processesHtml();
-  if (route === 'processes') refreshTable();
-  if (route !== 'processes') drawer.hidden = true;
+  if (route.name === 'process-detail') {
+    if (!canViewProcessDetail(role)) {
+      showToast('无权限访问/操作，请联系管理员', true);
+      setRoute('processes');
+      return;
+    }
+    const exists = state.processes.some((item) => item.id === route.processId);
+    if (!exists) {
+      showToast('数据不存在或已被删除', true);
+      setRoute('processes');
+      return;
+    }
+    app.innerHTML = processDetailHtml(route.processId);
+    drawer.hidden = true;
+    return;
+  }
+  app.innerHTML = route.name === 'dashboard' ? dashboardHtml() : route.name === 'survey' ? surveyHtml() : processesHtml();
+  if (route.name === 'processes') refreshTable();
+  drawer.hidden = true;
 }
 
 function openDetail(id) {
-  const process = toProcessView(state.processes.find((item) => item.id === id), state);
-  if (!process) return;
-  const position = state.positions.find((item) => item.id === process.positionId);
-  drawerTitle.textContent = process.name;
-  drawerBody.innerHTML = `
-    <div class="detail-grid">
-      <div><span class="k">部门 / 岗位</span><div>${escapeHtml(process.department)} / ${escapeHtml(process.positionName)}</div></div>
-      <div><span class="k">流程负责人</span><div>${escapeHtml(process.ownerName)}</div></div>
-      <div><span class="k">调研人（IT 调研员）</span><div>${escapeHtml(process.surveyor || '—')}</div></div>
-      <div><span class="k">调研日期</span><div>${escapeHtml(process.surveyDate || '—')}</div></div>
-      <div><span class="k">当前版本</span><div>${escapeHtml(process.currentVersion)}</div></div>
-      <div><span class="k">状态</span><div>${badge(process.status)}</div></div>
-      <div><span class="k">岗位职责</span><div>${escapeHtml(position?.responsibility || '—')}</div></div>
-      <div><span class="k">最近更新</span><div>${escapeHtml(process.updatedAt)}</div></div>
-    </div>
-    <h3 class="section-title">流程目标</h3>
-    <p class="goal">${escapeHtml(process.goal)}</p>
-    <h3 class="section-title">调研备注/痛点</h3>
-    <p class="goal">${escapeHtml(process.painPoints || '—')}</p>
-    <h3 class="section-title">流程节点（${(process.nodes || []).length}）</h3>
-    <table class="node-table"><thead><tr><th>#</th><th>节点</th><th>角色</th><th>输入</th><th>输出</th><th>SLA</th><th>系统</th></tr></thead>
-      <tbody>${(process.nodes || []).map((node, index) => `<tr><td>${index + 1}</td><td>${escapeHtml(node.name)}</td><td>${escapeHtml(node.role)}</td><td>${escapeHtml(node.input || '—')}</td><td>${escapeHtml(node.output)}</td><td>${escapeHtml(node.sla)}</td><td>${escapeHtml(node.system || '—')}</td></tr>`).join('')}</tbody>
-    </table>`;
-  drawer.hidden = false;
+  if (!canViewProcessDetail(role)) {
+    showToast('无权限访问/操作，请联系管理员', true);
+    setRoute('processes');
+    return;
+  }
+  const process = state.processes.find((item) => item.id === id);
+  if (!process) {
+    showToast('数据不存在或已被删除', true);
+    render();
+    return;
+  }
+  setProcessDetailRoute(id);
 }
 
 app.addEventListener('input', (event) => {

@@ -2,6 +2,8 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
   canSubmitSurvey,
+  canViewProcessDetail,
+  canViewProcessLedger,
   computeDashboard,
   emptySurvey,
   filterProcesses,
@@ -119,4 +121,12 @@ test('FR-P0-02 surveyToProcess keeps traceability fields and node count', () => 
   assert.equal(record.positionId, 'pos-mkt-ops');
   assert.equal(record.nodeCount, 1);
   assert.equal(record.nodes[0].name, '接收线索');
+});
+
+test('FR-P0-03 detail view permission: known roles can view, unknown role denied', () => {
+  assert.equal(canViewProcessLedger('it'), true);
+  assert.equal(canViewProcessLedger('viewer'), true);
+  assert.equal(canViewProcessDetail('admin'), true);
+  assert.equal(canViewProcessDetail('guest'), false);
+  assert.equal(canViewProcessDetail(''), false);
 });
