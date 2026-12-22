@@ -61,6 +61,7 @@ function seedState() {
     {
       id: 'proc-proc', name: '采购申请流程', department: '行政部', positionId: 'pos-admin', ownerId: 'own-helei',
       currentVersion: 'v1.0', status: '已驳回', nodeCount: 2, suggestionCount: 0, updatedAt: '2026-12-13 18:20',
+      rejection: { reason: '节点“预算核对”缺少费用阈值与例外说明，请补充后再提审。', by: '审批人-王敏', time: '2026-12-13 18:20', approvalId: 'ap-seed-proc-rejected' },
       nodes: [node('提交申请', '行政专员', '采购需求', '申请单', '30min', 'OA'), node('预算核对', '财务', '申请单', '预算结论', '1d', 'OA')],
     },
     {
@@ -69,7 +70,68 @@ function seedState() {
       nodes: [node('归档登记', '行政专员', '合同文本', '归档记录', '1d', '档案系统')],
     },
   ];
-  return { departments, positions, owners, processes };
+  const approvals = [
+    {
+      id: 'ap-seed-expense',
+      processId: 'proc-expense',
+      processName: '费用报销流程',
+      submitter: 'Mika',
+      submittedAt: '2026-12-16 11:05',
+      changeNote: '补充票据校验与主管审批节点，明确 SLA。',
+      chain: [
+        { key: 'dept_manager', label: '部门主管' },
+        { key: 'it_approval', label: 'IT审批' },
+        { key: 'owner_confirm', label: '负责人确认发布' },
+      ],
+      currentIndex: 0,
+      status: '待审批',
+      conclusion: '',
+      records: [],
+      updatedAt: '2026-12-16 11:05',
+    },
+    {
+      id: 'ap-seed-ticket',
+      processId: 'proc-ticket',
+      processName: '工单升级流程',
+      submitter: 'Mika',
+      submittedAt: '2026-12-16 14:20',
+      changeNote: '新增专家处理节点并补充升级时效。',
+      chain: [
+        { key: 'dept_manager', label: '部门主管' },
+        { key: 'it_approval', label: 'IT审批' },
+        { key: 'owner_confirm', label: '负责人确认发布' },
+      ],
+      currentIndex: 1,
+      status: '待审批',
+      conclusion: '',
+      records: [
+        { nodeKey: 'dept_manager', nodeLabel: '部门主管', action: '通过', approverName: '部门主管-周楠', approverRole: 'approver', comment: '同意进入IT审批', time: '2026-12-16 15:00' },
+      ],
+      updatedAt: '2026-12-16 15:00',
+    },
+    {
+      id: 'ap-seed-proc-rejected',
+      processId: 'proc-proc',
+      processName: '采购申请流程',
+      submitter: 'Mika',
+      submittedAt: '2026-12-13 17:30',
+      changeNote: '首次提交采购申请流程。',
+      chain: [
+        { key: 'dept_manager', label: '部门主管' },
+        { key: 'it_approval', label: 'IT审批' },
+        { key: 'owner_confirm', label: '负责人确认发布' },
+      ],
+      currentIndex: 0,
+      status: '已驳回',
+      conclusion: '驳回',
+      concludedAt: '2026-12-13 18:20',
+      records: [
+        { nodeKey: 'dept_manager', nodeLabel: '部门主管', action: '驳回', approverName: '审批人-王敏', approverRole: 'approver', comment: '节点“预算核对”缺少费用阈值与例外说明，请补充后再提审。', time: '2026-12-13 18:20' },
+      ],
+      updatedAt: '2026-12-13 18:20',
+    },
+  ];
+  return { departments, positions, owners, processes, approvals };
 }
 
 function readJson(key) {

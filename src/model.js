@@ -1,5 +1,11 @@
 export const STATUSES = ['草稿', '审批中', '已生效', '历史归档', '已驳回', '补充中'];
 
+export const DEFAULT_APPROVAL_CHAIN = [
+  { key: 'dept_manager', label: '部门主管' },
+  { key: 'it_approval', label: 'IT审批' },
+  { key: 'owner_confirm', label: '负责人确认发布' },
+];
+
 export const STATUS_BADGE = {
   草稿: 'gray',
   审批中: 'warn',
@@ -36,6 +42,126 @@ export function canViewProcessLedger(role) {
 
 export function canViewProcessDetail(role) {
   return canViewProcessLedger(role);
+}
+
+export function canSubmitForApproval(role) {
+  return role === 'it' || role === 'owner' || role === 'admin';
+}
+
+export function canApprove(role) {
+  return role === 'approver' || role === 'owner' || role === 'admin';
+}
+
+export function formatStamp(date = new Date()) {
+  const d = date instanceof Date ? date : new Date(date);
+  const pad = (n) => String(n).padStart(2, '0');
+  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}`;
+}
+
+export function approvalChainLabels(chain = DEFAULT_APPROVAL_CHAIN) {
+  return chain.map((n) => n.label).join('→');
+}
+
+export function makeApprovalId() {
+  return `ap-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
+}
+
+export function makeApprovalRecord({ process, submitter, changeNote, chain = DEFAULT_APPROVAL_CHAIN, now = new Date() }) {
+  const stamp = formatStamp(now);
+  return {
+    id: makeApprovalId(),
+    processId: process.id,
+    processName: process.name,
+    submitter,
+    submittedAt: stamp,
+    changeNote: String(changeNote || '').trim(),
+    chain: chain.map((n) => ({ ...n })),
+    currentIndex: 0,
+    status: '待审批',
+    conclusion: '',
+    records: [],
+    createdAt: stamp,
+    updatedAt: stamp,
+  };
+}
+
+export function currentApprovalNode(approval) {
+  if (!approval || approval.status !== '待审批') return null;
+  return approval.chain?.[approval.currentIndex] || null;
+}
+
+export function canActOnApproval(approval, role) {
+  if (!canApprove(role)) return false;
+  if (!approval || approval.status !== '待审批') return false;
+  const node = currentApprovalNode(approval);
+  if (!node) return false;
+  if (role === 'admin') return true;
+  if (role === 'approver') return node.key === 'dept_manager' || node.key === 'it_approval';
+  if (role === 'owner') return node.key === 'owner_confirm';
+  return false;
+}
+
+export function applyApprovalAction(approval, { action, approverRole, approverName, comment, now = new Date() }) {
+  if (!approval || approval.status !== '待审批') return { ok: false, error: '审批单当前不可处理' };
+  if (!canActOnApproval(approval, approverRole)) return { ok: false, error: '无权限处理该审批节点' };
+  const text = String(comment || '').trim();
+  if (action === 'reject' && !text) return { ok: false, error: '驳回必须填写意见' };
+  if (action !== 'approve' && action !== 'reject') return { ok: false, error: '无效审批动作' };
+  const node = currentApprovalNode(approval);
+  const stamp = formatStamp(now);
+  const record = {
+    nodeKey: node.key,
+    nodeLabel: node.label,
+    action: action === 'approve' ? '通过' : '驳回',
+    approverName: String(approverName || roleLabel(approverRole)).trim(),
+    approverRole,
+    comment: text,
+    time: stamp,
+  };
+  const next = { ...approval, records: [...(approval.records || []), record], updatedAt: stamp };
+  if (action === 'reject') {
+    next.status = '已驳回';
+    next.currentIndex = approval.currentIndex;
+    next.conclusion = '驳回';
+    next.concludedAt = stamp;
+  } else {
+    const nextIndex = approval.currentIndex + 1;
+    if (nextIndex >= (approval.chain || []).length) {
+      next.status = '已通过';
+      next.currentIndex = approval.currentIndex;
+      next.conclusion = '通过';
+      next.concludedAt = stamp;
+    } else {
+      next.status = '待审批';
+      next.currentIndex = nextIndex;
+      next.conclusion = '';
+    }
+  }
+  return { ok: true, approval: next, record };
+}
+
+export function latestPendingApproval(approvals = [], processId) {
+  return (approvals || []).filter((a) => a.processId === processId && a.status === '待审批')
+    .sort((a, b) => String(b.updatedAt || b.submittedAt).localeCompare(String(a.updatedAt || a.submittedAt)))[0] || null;
+}
+
+export function approvalsForView(approvals = [], view = 'pending', role = null) {
+  const list = [...(approvals || [])].sort((a, b) => String(b.updatedAt || b.submittedAt).localeCompare(String(a.updatedAt || a.submittedAt)));
+  if (view === 'mine') return list.filter((a) => a.status === '待审批' || a.status === '已驳回' || a.status === '已通过');
+  if (view === 'handled') return list.filter((a) => a.status === '已通过' || a.status === '已驳回');
+  const pending = list.filter((a) => a.status === '待审批');
+  if (!role) return pending;
+  return pending.filter((a) => canActOnApproval(a, role));
+}
+
+export function markProcessRejected(process, rejection) {
+  return { ...process, status: '已驳回', rejection: { reason: rejection.comment, by: rejection.approverName, time: rejection.time, approvalId: rejection.approvalId } };
+}
+
+export function markProcessApprovalPending(process) {
+  const next = { ...process, status: '审批中' };
+  delete next.rejection;
+  return next;
 }
 
 export function todayIso() {
@@ -144,10 +270,8 @@ export function canSubmitSurvey(form, catalogs = {}, processes = []) {
   return { ...result, ok: Object.keys(result.errors).length === 0 && result.validNodeCount >= 1 && nodeErrorIndex < 0, missing, firstErrorField };
 }
 
-export function surveyToProcess(form, existing = null) {
-  const now = new Date();
-  const pad = (n) => String(n).padStart(2, '0');
-  const stamp = `${now.getFullYear()}-${pad(now.getMonth()+1)}-${pad(now.getDate())} ${pad(now.getHours())}:${pad(now.getMinutes())}`;
+export function surveyToProcess(form, existing = null, now = new Date()) {
+  const stamp = formatStamp(now);
   const nodes = (form.nodes || []).map((n) => ({
     name: String(n.name||'').trim(),
     role: String(n.role||'').trim(),
@@ -156,7 +280,7 @@ export function surveyToProcess(form, existing = null) {
     sla: String(n.sla||'').trim(),
     system: String(n.system||'').trim(),
   }));
-  return {
+  const next = {
     ...(existing || {}),
     id: form.id || existing?.id || `proc-${Date.now()}-${Math.random().toString(36).slice(2,7)}`,
     name: String(form.name||'').trim(),
@@ -174,6 +298,8 @@ export function surveyToProcess(form, existing = null) {
     updatedAt: stamp,
     nodes,
   };
+  if (next.status !== '已驳回') delete next.rejection;
+  return next;
 }
 
 export function normalizeText(value) {
@@ -217,11 +343,12 @@ export function filterProcesses(processes, filters = {}, catalogs = {}) {
     .sort((a, b) => String(b.updatedAt).localeCompare(String(a.updatedAt)));
 }
 
-export function computeDashboard(processes, catalogs = {}) {
+export function computeDashboard(processes, catalogs = {}, approvals = []) {
   const views = (processes || []).map((process) => toProcessView(process, catalogs));
   const total = views.length;
   const effective = views.filter((item) => item.status === '已生效').length;
-  const pending = views.filter((item) => item.status === '审批中').length;
+  const pendingFromApprovals = (approvals || []).filter((a) => a.status === '待审批').length;
+  const pending = approvals && approvals.length ? pendingFromApprovals : views.filter((item) => item.status === '审批中').length;
   const surveyed = views.filter((item) => !['草稿', '补充中'].includes(item.status)).length;
   const positions = catalogs.positions || [];
   const departments = catalogs.departments || [];
